@@ -60,7 +60,7 @@ static std::string prepare_source_stamp(const std::vector<std::string> &inputs) 
                 throw std::runtime_error("Extracted game folders must not contain symbolic links.");
             auto size = prepfs::is_regular_file(file) ? prepfs::file_size(file) : 0;
             entries.push_back(file.u8string() + ":" + std::to_string(size) + ":" +
-                              std::to_string(prepfs::last_write_time(file).time_since_epoch().count()));
+                              std::to_string((long long)prepfs::last_write_time(file).time_since_epoch().count()));
         }
     }
     std::sort(entries.begin(), entries.end());

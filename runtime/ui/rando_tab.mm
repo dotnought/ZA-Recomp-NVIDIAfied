@@ -612,7 +612,7 @@ extern "C" void rando_tab_draw(float scale) {
 
     // Two panes (option_rows.h): seeds, the player's display settings, then a new seed's options; the right pane
     // describes the selected / hovered row.
-    opt_begin("##rando", scale);
+    opt_begin("##rando", scale, g_opts.tri_needed > 0 && g_tri_mode == 3);
 
     // ---- seeds: a row each; A / click opens its actions
     opt_section("Seeds");

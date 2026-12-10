@@ -61,6 +61,12 @@ int main(int argc, char **argv) {
         settings_save();
         return 0;
     }
+    if (argc == 3 && !strcmp(argv[1], "motion")) {
+        settings_load();
+        assert(g_settings.ui_reduce_motion == (atoi(argv[2]) != 0));
+        settings_save();
+        return 0;
+    }
     assert(argc == 3);
     settings_load();
     assert(!g_settings.upscaler_auto);
