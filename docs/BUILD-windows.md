@@ -28,8 +28,8 @@ Use `ZIP=1 bash tools/za/dist.sh` in the MSYS2 UCRT64 environment. The script bu
 the portable archive at `build/dist-za/ZA-Recomp-NVIDIAfied-windows.zip`. It uses
 Python 3.12, .NET 8, the UCRT64 toolchain, and the Mesa build dependencies listed
 in `tools/dx12/build_dozen.sh`. It packages the importer, compiler and runtime
-without requiring game files. The Windows distribution workflow runs this path
-and makes the ZIP downloadable as an artifact.
+without requiring game files. The Windows distribution workflow builds the runtime and assembles an artifact with the
+verified upstream dependencies for the same game-library ID. [Distribution notice](Windows-distribution-notice.md)
 
 The portable program name is `lasrecomp.exe`. Its location and existing data
 paths matter for upgrades. See the migration instructions in the project README.

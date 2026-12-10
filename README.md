@@ -13,6 +13,12 @@
 - Open in-game settings with **F1**, **Esc**, your controller’s Home button, or its paired Menu and View buttons. Use shoulder buttons or **Q** and **E** to switch settings categories.
 - Find diagnostic recording and game-file tools in **Settings → Files** and logs in **About**.
 
+## Interface
+
+![Launcher setup shown in the native Linux build](docs/screenshots/nvidiafied-launcher.png)
+
+[Graphics settings](docs/screenshots/nvidiafied-settings.png) · [Small-window confirmation](docs/screenshots/nvidiafied-dialog.png) · [UI preview and validation](docs/interface.md)
+
 ## Install on Windows
 
 1. Download a Windows portable build from [Releases](https://github.com/dotnought/ZA-Recomp-NVIDIAfied/releases) or the artifact on a successful [Windows distribution run](https://github.com/dotnought/ZA-Recomp-NVIDIAfied/actions/workflows/windows-distribution.yml). GitHub wraps the artifact in an outer ZIP.
@@ -24,7 +30,7 @@
 
 Close the application. Back up your install and personal data, then extract the new portable **program files** over the existing program folder. Keep its original location and layout. The app uses the same executable, settings filename, profile paths, and game-library identifiers. Leave your `data_root.txt` in place if you use a separate data drive. This keeps your existing extraction, saves, mods, settings, caches, and compatible compiled libraries. A library built against a different game-code ID can still require a one-time compile.
 
-If you use the Windows upgrade package, follow the included instructions. It requires an existing ZA Recomp distribution with its Windows runtime DLLs and game-preparation tools.
+See the [Windows distribution notice](docs/Windows-distribution-notice.md) for the underlying dependency versions and migration details.
 
 ## Requirements
 

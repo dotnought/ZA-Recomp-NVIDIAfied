@@ -8,7 +8,7 @@ on:
       - 'runtime/platform/windows.*'
       - 'third_party/fonts/Inter/**'
       - 'docs/icon/**'
-      - 'tools/za/dist.sh'
+      - 'tools/za/package_windows_from_base.py'
       - '.github/workflows/windows-distribution.yml'
 
 permissions:
@@ -17,36 +17,37 @@ permissions:
 jobs:
   portable:
     runs-on: windows-2025
-    timeout-minutes: 90
+    timeout-minutes: 30
     steps:
-      - name: Use LF for shell scripts
+      - name: Keep source line endings
         shell: pwsh
         run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '8.0.x'
       - uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
           update: true
-          path-type: inherit
-          install: make git bison flex patch
+          install: make
           pacboy: >-
-            clang:p lld:p gcc:p binutils:p sdl3:p vulkan-devel:p
-            shaderc:p vulkan-memory-allocator:p spirv-tools:p pkgconf:p
-            nasm:p meson:p ninja:p python-mako:p python-yaml:p
-      - name: Package the portable application
+            clang:p lld:p binutils:p sdl3:p ffmpeg:p
+            vulkan-devel:p shaderc:p vulkan-memory-allocator:p python:p
+      - name: Build the Windows runtime
         shell: msys2 {0}
-        run: ZIP=1 bash tools/za/dist.sh
+        run: |
+          make -j"$(nproc)" B=build/za-dist RELEASE=1 GENARCH=-march=x86-64-v3 \
+            GENOPT="-O1 -DGUEST_VOLATILE" build/za-dist/lasrecomp.exe
+          make -s B=build/za-dist RELEASE=1 GENARCH=-march=x86-64-v3 \
+            GENOPT="-O1 -DGUEST_VOLATILE" gamelib-id > build/game-library-id.txt
+      - name: Assemble and verify the portable archive
+        shell: msys2 {0}
+        run: |
+          curl -fsSL --retry 4 -o build/upstream-windows.zip \
+            https://github.com/Hexveil404/PokeZ-ARecomp/releases/download/v0.1.31/ZA-Recomp-windows.zip
+          python tools/za/package_windows_from_base.py build/upstream-windows.zip build/za-dist \
+            build/dist-za/ZA-Recomp-NVIDIAfied-windows.zip --game-library "$(cat build/game-library-id.txt)"
       - uses: actions/upload-artifact@v4
         with:
           name: ZA-Recomp-NVIDIAfied-Windows-x64
-          path: |
-            build/dist-za/ZA-Recomp-NVIDIAfied-windows.zip
-            build/release-gamelib.txt
+          path: build/dist-za/ZA-Recomp-NVIDIAfied-windows.zip
           if-no-files-found: error
           compression-level: 0
