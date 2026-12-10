@@ -3646,6 +3646,15 @@ static void draw_launcher(SDL_Window *win, std::string &status, bool busy, bool 
     osk_draw(g_fonts.title, scale);
 }
 
+static bool launcher_navigation_held() {
+    for (const ImGuiKey key : {
+        ImGuiKey_UpArrow, ImGuiKey_DownArrow, ImGuiKey_LeftArrow, ImGuiKey_RightArrow,
+        ImGuiKey_GamepadDpadUp, ImGuiKey_GamepadDpadDown, ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadDpadRight,
+        ImGuiKey_GamepadLStickUp, ImGuiKey_GamepadLStickDown, ImGuiKey_GamepadLStickLeft, ImGuiKey_GamepadLStickRight,
+    }) if (ImGui::IsKeyDown(key)) return true;
+    return false;
+}
+
 extern "C" void launcher_run(const char *root) {
     g_root = root;
     g_start_screen = 1;
@@ -3926,11 +3935,15 @@ extern "C" void launcher_run(const char *root) {
             }
 #endif
         }
-        // Poll workers at a modest rate once motion has settled. Incoming native input wakes the loop immediately.
-        if (!play && !shot_at && !busy && !g_mod_busy && g_upd_state == UPD_IDLE &&
-            !desktop::transitioning() && !io.WantTextInput && !ImGui::IsAnyItemActive() &&
-            !ImGui::IsAnyItemHovered() && ImGui::GetCurrentContext()->InputEventsQueue.empty())
-            SDL_WaitEventTimeout(nullptr, 48);
+        // Native input wakes immediately. The slower heartbeat still picks up asynchronous dialog, verification
+        // and update results, including after the pointer has settled over a control.
+        const int update = g_upd_state.load();
+        const bool transferring = update == UPD_DOWNLOAD || update == UPD_UNPACK || update == UPD_INSTALL;
+        const auto *context = ImGui::GetCurrentContext();
+        const bool hovering = ImGui::IsAnyItemHovered() && context->HoveredIdTimer < .65f;
+        if (!play && !shot_at && !busy && !g_mod_busy && !transferring && !desktop::transitioning() && !hovering &&
+            !io.WantTextInput && !ImGui::IsAnyItemActive() && !launcher_navigation_held() && context->InputEventsQueue.empty())
+            SDL_WaitEventTimeout(nullptr, 250);
     }
     // play: hand the window to the game
     settings_save();

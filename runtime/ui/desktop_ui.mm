@@ -90,9 +90,15 @@ float ease(float t) {
 
 float animate(ImGuiID id, bool active, float duration, float initial) {
     auto *state = ImGui::GetStateStorage();
-    float target = active ? 1.0f : 0.0f;
-    float value = advance(state->GetFloat(id, initial), target, ImGui::GetIO().DeltaTime,
-                          reduced_motion() ? 0.0f : duration);
+    const float target = active ? 1.0f : 0.0f;
+    const ImGuiID target_id = id ^ 0x58b23eafU;
+    const bool changed = state->GetBool(target_id, initial > .5f) != active;
+    state->SetBool(target_id, active);
+    float elapsed = ImGui::GetIO().DeltaTime;
+    // The input may have just woken an idle window. Its transition starts with this frame, rather than spending
+    // the entire idle interval on motion that did not exist yet.
+    if (changed) elapsed = std::min(elapsed, 1.0f / 60);
+    const float value = advance(state->GetFloat(id, initial), target, elapsed, reduced_motion() ? 0.0f : duration);
     state->SetFloat(id, value);
     moving |= value != target;
     return ease(value);
@@ -275,6 +281,7 @@ void tooltip(const char *message) {
     if (!ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) return;
     if (ImGui::BeginTooltip()) {
         float t = reduced_motion() ? 1.0f : ease((GImGui->HoveredIdTimer - .30f) / feedback);
+        moving |= t < 1;
         ImGui::PushStyleVar(ImGuiStyleVar_Alpha, .65f + .35f * t);
         ImGui::PushTextWrapPos(std::min(ImGui::GetFontSize() * 26, ImGui::GetIO().DisplaySize.x * .75f));
         ImGui::TextUnformatted(message);
