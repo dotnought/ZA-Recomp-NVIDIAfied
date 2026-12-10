@@ -80,4 +80,10 @@ with tempfile.TemporaryDirectory() as directory:
         saved = ini.read_text()
         assert (f'rando_options = {value}\n' in saved) if value else 'rando_options' not in saved, saved
         count += 1
+    for source, expected in [("", 0), ("ui_reduce_motion = 0\n", 0), ("ui_reduce_motion = 1\n", 1)]:
+        ini.write_text(source)
+        subprocess.run([str(exe), "motion", str(expected)], env=dict(os.environ, LARECOMP_SETTINGS=str(ini)),
+                       check=True, capture_output=True)
+        assert f"ui_reduce_motion = {expected}\n" in ini.read_text()
+        count += 1
     print(f'{count} parser, locale, upscaler / resolution default and roundtrip cases passed (LF/CRLF, empty/nonempty seeds)')

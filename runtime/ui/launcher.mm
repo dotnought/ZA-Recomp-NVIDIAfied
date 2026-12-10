@@ -1,10 +1,4 @@
-// Start screen, shown before the game boots (user 2026-10-08, styled after Dusklight's launcher): PLAY (with
-// ‹ Vanilla / seed › picker), SETTINGS, QUIT, game-files status at the lower left. Nothing of the game ships with
-// LAS Recomp: on first launch the user picks the folder with their own game files (v1.0.0), we check the main
-// module's build id, copy the files and build the game's data image; PLAY stays disabled until that worked. The background is a frame of the game's own title movie (from the user's files) once extracted.
-//
-// Skipped with --play, LARECOMP_NO_LAUNCHER=1, or any scripted test run (LARECOMP_INPUT): tests boot straight in.
-// The in-game menu's "Title screen" comes back here without leaving the process (runtime/main.c reboots the game).
+// Launcher workflows and lifecycle, backed by the shared desktop presentation components.
 #ifdef __APPLE__
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
@@ -25,6 +19,7 @@
 #include "imgui.h"
 #include "imgui_internal.h"  // (SetKeyOwner)
 #include "option_rows.h"
+#include "desktop_ui.h"
 #include "osk.h"
 #include "pad_nav.h"
 #ifdef __APPLE__
@@ -127,8 +122,8 @@ static void lang_update(void) { g_pt = settings_ui_portuguese(); }  // (runtime/
 // The start screen asks GitHub for the project's releases once per launch (a background curl, which macOS and
 // Windows 10+ ship) and offers the best one if it outranks this build: any v<x.y.z> above every beta, betas by
 // number; other tags are ignored. Offline / no curl / anything unexpected: nothing is shown.
-#define RELEASES_URL "https://api.github.com/repos/Hexveil404/PokeZ-ARecomp/releases?per_page=100"
-#define RELEASE_PAGE "https://github.com/Hexveil404/PokeZ-ARecomp/releases/tag/"
+#define RELEASES_URL "https://api.github.com/repos/dotnought/ZA-Recomp-NVIDIAfied/releases?per_page=100"
+#define RELEASE_PAGE "https://github.com/dotnought/ZA-Recomp-NVIDIAfied/releases/tag/"
 
 static long long tag_rank(const std::string &t) {
     int n, a, b, c;
@@ -157,7 +152,7 @@ static long long g_update_size;
 static int g_update_rebuild = -1;
 extern "C" const char *gamelib_build_id(void);  // runtime/gamelib.c
 static pthread_mutex_t g_update_lock = PTHREAD_MUTEX_INITIALIZER;
-#define UPDATE_ASSET "ZA-Recomp-windows.zip"
+#define UPDATE_ASSET "ZA-Recomp-NVIDIAfied-windows.zip"
 // Every release (vX.Y.Z, with the Windows zip), newest first: About > Change version installs any of them the way an
 // update is installed (g_update_lock)
 struct RelInfo { std::string tag, url, date; long long size; int rebuild; };
@@ -302,7 +297,9 @@ static void *upd_thread(void *) {
         fs::copy_file(u8p(url.substr(5)), u8p(zip), fs::copy_options::overwrite_existing, ec);
         if (ec) return upd_fail("can't copy the test zip"), (void *)NULL;
     } else {
+        pthread_mutex_lock(&g_update_lock);
         g_upd_zip = zip;
+        pthread_mutex_unlock(&g_update_lock);
         std::string curl = sys + "curl.exe";
         const char *av[] = {curl.c_str(), "-fsSL", "--retry", "2", "--max-time", "1800", "-A", "LASRecomp/" LARECOMP_VERSION,
                             "-o", zip.c_str(), url.c_str(), NULL};
@@ -533,7 +530,9 @@ static bool build_under_wine(int k) {
 }
 static void set_failure(int k, const std::string &detail = "") {
     if (k < 1 || k > 8) return;
+    pthread_mutex_lock(&g_lock);
     g_fail = k, g_fail_detail = detail;
+    pthread_mutex_unlock(&g_lock);
     rt_launcher_log("[launcher] failure shown: %s%s%s\n", fail_head(k, false), detail.empty() ? "" : ": ", detail.c_str());
     if (build_under_wine(k)) rt_launcher_log("[launcher] under Wine %s: the native Linux build is the way (WineHQ bug 59935)\n",
 #ifdef _WIN32
@@ -1056,7 +1055,7 @@ static void damaged_prompt(float s) {
     if (!begin_question("##damaged", s)) return;
     ImGui::PushTextWrapPos(0);
     if (missing) {
-        ImGui::TextColored(ImVec4(1, 0.72f, 0.4f, 1), "%s", TR("Your game files are incomplete", "Seus arquivos do jogo estão incompletos"));
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(desktop::warning), "%s", TR("Your game files are incomplete", "Seus arquivos do jogo estão incompletos"));
         ImGui::Spacing();
         ImGui::TextUnformatted(TR("Files the game reads as it starts are missing from the game files' folder "
                                   "(extracted/romfs). The game closes as soon as it starts without them:",
@@ -1069,7 +1068,7 @@ static void damaged_prompt(float s) {
                                   "Para corrigir: Configurações > Apagar arquivos do jogo e escolha seus arquivos .xci / "
                                   ".nsp de novo - a preparação extrai tudo sozinha."));
     } else {
-    ImGui::TextColored(ImVec4(1, 0.72f, 0.4f, 1), "%s", TR("Your game files are damaged", "Seus arquivos do jogo estão danificados"));
+    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(desktop::warning), "%s", TR("Your game files are damaged", "Seus arquivos do jogo estão danificados"));
     ImGui::Spacing();
     ImGui::TextUnformatted(TR("Part of them differs from a good copy of this version: the download they came from was "
                               "damaged. The game crashes when it loads these parts (with Scraggy's model: leaving the lab, "
@@ -1089,11 +1088,10 @@ static void damaged_prompt(float s) {
     }
     ImGui::PopTextWrapPos();
     ImGui::Dummy(ImVec2(0, 14 * s));
-    ImGui::SetItemDefaultFocus();
-    if (ImGui::Button("OK", ImVec2(300 * s, 44 * s)) || ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
+    if (desktop::action("OK") || ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
         ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))
         ImGui::CloseCurrentPopup();
-    ImGui::EndPopup();
+    desktop::end_dialog();
 }
 
 // ZA Recomp's own program files (#332: its .exe / .dll files kept turning invalid - error 193 - on two PCs, other
@@ -1225,7 +1223,7 @@ static void program_prompt(float s) {
     }
     if (!begin_question("##progfiles", s)) return;
     ImGui::PushTextWrapPos(0);
-    ImGui::TextColored(ImVec4(1, 0.72f, 0.4f, 1), "%s",
+    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(desktop::warning), "%s",
                        TR("Something changed ZA Recomp's own files", "Algo alterou os arquivos do próprio ZA Recomp"));
     ImGui::Spacing();
     ImGui::TextUnformatted(TR("These program files (.exe / .dll) are no longer the ones in the version you downloaded. "
@@ -1256,11 +1254,10 @@ static void program_prompt(float s) {
                               "saves ficam na pasta save: guarde ela)."));
     ImGui::PopTextWrapPos();
     ImGui::Dummy(ImVec2(0, 14 * s));
-    ImGui::SetItemDefaultFocus();
-    if (ImGui::Button("OK", ImVec2(300 * s, 44 * s)) || ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
+    if (desktop::action("OK") || ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
         ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))
         ImGui::CloseCurrentPopup();
-    ImGui::EndPopup();
+    desktop::end_dialog();
 }
 
 // About > Change version: every release (g_releases, from the update check), installed the way an update is
@@ -1276,7 +1273,7 @@ static void versions_prompt(float s) {
     pthread_mutex_unlock(&g_update_lock);
     long long cur = tag_rank(LARECOMP_VERSION);
     ImGui::PushTextWrapPos(0);
-    ImGui::TextColored(ImVec4(1, 0.72f, 0.4f, 1), "%s", TR("Change version", "Mudar de versão"));
+    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(desktop::warning), "%s", TR("Change version", "Mudar de versão"));
     ImGui::Spacing();
     ImGui::Text(TR("Installed: %s. Choose the version to install:", "Instalada: %s. Escolha a versão para instalar:"),
                 tag_label(LARECOMP_VERSION, false).c_str());
@@ -1309,7 +1306,7 @@ static void versions_prompt(float s) {
                 ImGui::TextUnformatted(TR("Keeps your compiled game code: ready to play once it restarts.",
                                           "Mantém o código do jogo já compilado: pronto para jogar assim que reiniciar."));
             else
-                ImGui::TextColored(ImVec4(1, 0.72f, 0.4f, 1), "%s",
+                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(desktop::warning), "%s",
                                    r.rebuild == 1
                                        ? TR("This version needs the game code compiled again before you can play (about "
                                             "10 to 30 minutes, once).",
@@ -1336,7 +1333,7 @@ static void versions_prompt(float s) {
                                                    : std::string(TR("Install ", "Instalar "))) + tag_label(rels[sel].tag, false)
                          : TR("Install", "Instalar");
     ImGui::BeginDisabled(!can);
-    if (ImGui::Button(go.c_str(), ImVec2(320 * s, 44 * s))) {
+    if (desktop::action(go.c_str())) {
         const RelInfo &r = rels[sel];
         rt_launcher_log("[launcher] version change asked: %s -> %s (game code %s)\n", LARECOMP_VERSION, r.tag.c_str(),
                         r.rebuild == 1 ? "built again" : r.rebuild == 0 ? "kept" : "not said in its notes");
@@ -1347,11 +1344,11 @@ static void versions_prompt(float s) {
         ImGui::CloseCurrentPopup();
     }
     ImGui::EndDisabled();
-    ImGui::SameLine();
-    if (ImGui::Button(TR("Cancel", "Cancelar"), ImVec2(200 * s, 44 * s)) || ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
+    desktop::flow(120 * s);
+    if (desktop::action(TR("Cancel", "Cancelar")) || ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
         ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))
         sel = -1, ImGui::CloseCurrentPopup();
-    ImGui::EndPopup();
+    desktop::end_dialog();
 }
 
 // PLAY > Profile (#371): the profiles (runtime/profiles.h), a new one, and the one to use - the start screen starts
@@ -1382,7 +1379,7 @@ static void profiles_prompt(float s) {
         typed[0] = 0, err.clear();
     }
     ImGui::PushTextWrapPos(0);
-    ImGui::TextColored(ImVec4(1, 0.72f, 0.4f, 1), "%s", TR("Profiles", "Perfis"));
+    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(desktop::warning), "%s", TR("Profiles", "Perfis"));
     ImGui::Spacing();
     ImGui::TextUnformatted(TR("Each profile has its own save and its own settings, for more than one person playing on this "
                               "PC. The game files and mods are shared.",
@@ -1398,11 +1395,11 @@ static void profiles_prompt(float s) {
     ImGui::EndChild();
     ImGui::Spacing();
     ImGui::TextUnformatted(TR("New profile:", "Novo perfil:"));
-    ImGui::SetNextItemWidth(320 * s);
+    ImGui::SetNextItemWidth(std::min(320 * s, ImGui::GetContentRegionAvail().x));
     bool enter = ui_input_text("##newprofile", typed, sizeof typed, ImGuiInputTextFlags_EnterReturnsTrue,
                                TR("Name", "Nome"), TR("Profile name", "Nome do perfil"));
-    ImGui::SameLine();
-    if (ImGui::Button(TR("Create", "Criar"), ImVec2(140 * s, 0)) || (enter && typed[0])) {
+    desktop::flow(105 * s);
+    if (desktop::action(TR("Create", "Criar")) || (enter && typed[0])) {
         char why[200] = "";
         if (const char *bad = rt_profile_name_problem(typed, g_pt)) err = bad;
         else if (!rt_profile_create(typed, why, sizeof why))
@@ -1428,19 +1425,19 @@ static void profiles_prompt(float s) {
     ImGui::Dummy(ImVec2(0, 14 * s));
     std::string go = std::string(TR("Use ", "Usar ")) + (sel >= 0 && sel < n ? rt_profile_label(names[sel], g_pt) : "");
     ImGui::BeginDisabled(!other);
-    if (ImGui::Button(go.c_str(), ImVec2(320 * s, 44 * s))) {
+    if (desktop::action(go.c_str())) {
         ImGui::CloseCurrentPopup();
         ImGui::EndDisabled();
-        ImGui::EndPopup();
+        desktop::end_dialog();
         profile_switch(names[sel]);
         return;
     }
     ImGui::EndDisabled();
-    ImGui::SameLine();
-    if (ImGui::Button(TR("Cancel", "Cancelar"), ImVec2(200 * s, 44 * s)) ||
+    desktop::flow(120 * s);
+    if (desktop::action(TR("Cancel", "Cancelar")) ||
         (!ui_text_busy() && (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))))
         ImGui::CloseCurrentPopup();
-    ImGui::EndPopup();
+    desktop::end_dialog();
 }
 
 // F1 > Draw distance (#190): cache/drawdist made by zaprompts --drawdist (tools/za/draw_dist.py: the world's LOD /
@@ -1617,7 +1614,9 @@ static void *extract_thread(void *) {
     src = g_src;
     pthread_mutex_unlock(&g_lock);
     g_done = 0, g_total = 0, g_phase_base = 0, g_build_frac = -1, g_copy_skipped = false, g_import_mode = false;
+    pthread_mutex_lock(&g_lock);
     g_fail = 0, g_fail_detail.clear();
+    pthread_mutex_unlock(&g_lock);
     g_cancel_build = false, g_mods_only = false;
     std::string exefs, romfs;
     std::vector<std::string> pkgs;
@@ -2334,18 +2333,19 @@ static void save_export(void) {
     rt_launcher_log("[launcher] save export to %s: %s\n", out.c_str(), ok ? "ok" : "failed");
 }
 
-// ------------------------------------------------------------------ screen
-// ZA Recomp's start screen (2026-10-27, its own look - not LAS Recomp's): a top bar (logo, version, the pages Play,
-// Mods, Saves, Settings and About, PT | EN), the page under it over a night city of our own (drawn here: nothing of
-// the game's), a status bar at the bottom. Layout in 1280 x 720 units scaled to the window's height.
-static ImFont *g_font_title, *g_font_menu, *g_font_small;  // (the in-game menu's tabs and the first-play questions)
-static ImFont *F_BODY, *F_SMALL, *F_LABEL, *F_H2, *F_H1, *F_BTN;  // the start screen's own sizes
-static float g_fb = 1;  // pixel size per unit of a font's nominal size (Baloo 2 runs small: 1.5)
-static float g_s = 1;   // window pixels per layout unit
-static ImVec2 g_o;      // the window's top left
-static float W_ = 1280, H_ = 720;  // the window in layout units
+// ------------------------------------------------------------------ presentation
+static desktop::Fonts g_fonts;
+void menu_ui_preview(float scale, desktop::Fonts fonts);
+static bool preview_overlay;
+static float launcher_scale(SDL_Window *win) {
+    if (getenv("LARECOMP_LAUNCHER_SHOT")) {
+        if (const char *value = getenv("LARECOMP_UI_PREVIEW_SCALE"))
+            return std::clamp((float)atof(value), .75f, 4.0f);
+    }
+    return desktop::display_scale(win, false);
+}
 extern "C" int g_start_screen;  // runtime/hle/warp.c: the start screen is up (no game loaded: don't read its memory)
-void menu_tabs_draw(float scale, ImFont *font, ImFont *font_big, bool in_game, void (*prelaunch)(float));  // menu.mm
+void menu_tabs_draw(float scale, ImFont *font, ImFont *font_big, bool in_game, void (*prelaunch)(float), bool shortcuts);  // menu.mm
 void menu_tabs_focus(bool first_tab);
 extern int g_tab_request_ext;
 extern "C" void menu_apply_window_requests(void *sdl_window);
@@ -2356,230 +2356,11 @@ extern "C" void launcher_play_seed(const char *seed) {
     g_play_pending = true;
 }
 
-static const ImU32 C_TEXT = IM_COL32(238, 243, 246, 255), C_SOFT = IM_COL32(194, 209, 219, 255),
-                   C_MUTED = IM_COL32(159, 179, 194, 255), C_GOLD = IM_COL32(242, 181, 68, 255),
-                   C_GOLD_HI = IM_COL32(255, 215, 122, 255), C_TEAL = IM_COL32(63, 208, 201, 255),
-                   C_GREEN = IM_COL32(74, 208, 138, 255), C_RED = IM_COL32(255, 138, 112, 255),
-                   C_INK = IM_COL32(27, 20, 5, 255), C_PANEL = IM_COL32(8, 19, 31, 218),
-                   C_LINE = IM_COL32(255, 255, 255, 28), C_GLASS = IM_COL32(255, 255, 255, 16);
-
-static ImVec2 P(float x, float y) { return ImVec2(g_o.x + x * g_s, g_o.y + y * g_s); }
-// the last item is hovered, or has the keyboard / controller cursor while that cursor shows (not the focus a mouse
-// user never sees)
-static bool item_hot(void) { return ImGui::IsItemHovered() || (ImGui::IsItemFocused() && GImGui->NavCursorVisible); }
-static ImVec2 S(float w, float h) { return ImVec2(w * g_s, h * g_s); }
-// text of `size` units (the design's px at 720p); wrap: units, 0 = one line. Returns its size in units.
-static ImVec2 text_size(ImFont *f, float size, const char *t, float wrap = 0) {
-    ImVec2 v = f->CalcTextSizeA(size * g_fb * g_s, FLT_MAX, wrap * g_s, t);
-    return ImVec2(v.x / g_s, v.y / g_s);
-}
-static ImVec2 text(ImDrawList *dl, ImFont *f, float size, float x, float y, ImU32 col, const char *t, float wrap = 0) {
-    dl->AddText(f, size * g_fb * g_s, P(x, y), col, t, NULL, wrap * g_s);
-    return text_size(f, size, t, wrap);
-}
-static void panel(ImDrawList *dl, float x, float y, float w, float h, ImU32 fill = C_PANEL, ImU32 border = C_LINE,
-                  float r = 18) {
-    dl->AddRectFilled(P(x, y), P(x + w, y + h), fill, r * g_s);
-    if (border) dl->AddRect(P(x, y), P(x + w, y + h), border, r * g_s, 0, 1.2f * g_s);
-}
-
-// line icons, drawn (the fonts have none): size = the box's side in units, centred on cx, cy
-enum Icon { IC_NONE, IC_PLAY, IC_FOLDER, IC_UP_ARROW, IC_DOWN_ARROW, IC_CHECK, IC_CHEV_UP, IC_CHEV_DOWN, IC_TRASH,
-            IC_LAYERS, IC_SAVE, IC_RESTORE, IC_GLOBE, IC_PERSON };
-static void icon(ImDrawList *dl, int k, float cx, float cy, float size, ImU32 col) {
-    float u = size / 24, t = 2.0f * u * g_s;
-    auto Q = [&](float x, float y) { return P(cx + (x - 12) * u, cy + (y - 12) * u); };
-    auto L = [&](float x0, float y0, float x1, float y1) { dl->AddLine(Q(x0, y0), Q(x1, y1), col, t); };
-    switch (k) {
-    case IC_PLAY: dl->AddTriangleFilled(Q(7, 4), Q(20, 12), Q(7, 20), col); break;
-    case IC_FOLDER: {
-        ImVec2 p[] = {Q(3, 6), Q(9, 6), Q(11, 8), Q(21, 8), Q(21, 19), Q(3, 19)};
-        dl->AddPolyline(p, 6, col, ImDrawFlags_Closed, t);
-        break;
-    }
-    case IC_UP_ARROW: L(12, 16, 12, 4), L(7, 9, 12, 4), L(17, 9, 12, 4), L(4, 20, 20, 20); break;
-    case IC_DOWN_ARROW: L(12, 4, 12, 16), L(7, 11, 12, 16), L(17, 11, 12, 16), L(4, 20, 20, 20); break;
-    case IC_CHECK: L(5, 12, 10, 17), L(10, 17, 19, 7); break;
-    case IC_CHEV_UP: L(6, 15, 12, 9), L(12, 9, 18, 15); break;
-    case IC_CHEV_DOWN: L(6, 9, 12, 15), L(12, 15, 18, 9); break;
-    case IC_TRASH: L(4, 7, 20, 7), L(9, 7, 9, 4), L(9, 4, 15, 4), L(15, 4, 15, 7), L(6, 7, 7, 20), L(7, 20, 17, 20),
-                   L(17, 20, 18, 7); break;
-    case IC_LAYERS: {
-        ImVec2 a[] = {Q(12, 3), Q(21, 8), Q(12, 13), Q(3, 8)};
-        dl->AddPolyline(a, 4, col, ImDrawFlags_Closed, t);
-        L(3, 13, 12, 18), L(12, 18, 21, 13);
-        break;
-    }
-    case IC_SAVE: {
-        ImVec2 a[] = {Q(5, 3), Q(16, 3), Q(19, 6), Q(19, 21), Q(5, 21)};
-        dl->AddPolyline(a, 5, col, ImDrawFlags_Closed, t);
-        L(8, 3, 8, 9), L(8, 9, 16, 9), L(16, 9, 16, 3);
-        break;
-    }
-    case IC_RESTORE:
-        dl->PathArcTo(Q(12, 12), 8 * u * g_s, 3.14159f * 1.15f, 3.14159f * 2.95f, 20);
-        dl->PathStroke(col, 0, t);
-        L(4, 4, 4, 8), L(4, 8, 8, 8);
-        break;
-    case IC_GLOBE:
-        dl->AddCircle(Q(12, 12), 9 * u * g_s, col, 24, t);
-        dl->AddEllipse(Q(12, 12), ImVec2(4 * u * g_s, 9 * u * g_s), col, 0, 24, t);
-        L(3, 12, 21, 12);
-        break;
-    case IC_PERSON:  // (a head and shoulders: the profile)
-        dl->AddCircle(Q(12, 8), 4 * u * g_s, col, 20, t);
-        dl->PathArcTo(Q(12, 21), 8 * u * g_s, 3.14159f, 3.14159f * 2, 20);
-        dl->PathStroke(col, 0, t);
-        break;
-    }
-}
-// the project's mark: a hexagon with a Z (drawn: no image file)
-static void logo(ImDrawList *dl, float x, float y, float size) {
-    float u = size / 30;
-    auto Q = [&](float a, float b) { return P(x + a * u, y + b * u); };
-    ImVec2 hex[] = {Q(15, 2), Q(26, 8.5f), Q(26, 21.5f), Q(15, 28), Q(4, 21.5f), Q(4, 8.5f)};
-    dl->AddPolyline(hex, 6, C_GOLD, ImDrawFlags_Closed, 2 * u * g_s);
-    ImVec2 z[] = {Q(10.5f, 10.5f), Q(19.5f, 10.5f), Q(10.5f, 19.5f), Q(19.5f, 19.5f)};
-    dl->AddPolyline(z, 4, C_TEXT, 0, 2.4f * u * g_s);
-}
-
-// A button. kind: primary (gold), secondary (glass), ghost (text), tab. w <= 0: as wide as its text. True when pressed.
-enum { BTN_PRIMARY, BTN_SECONDARY, BTN_GHOST, BTN_DANGER };
-static bool button(const char *id, const char *label, float x, float y, float w, float h, int kind, bool enabled = true,
-                   int ic = IC_NONE, ImFont *f = NULL, float fs = 15, bool default_focus = false) {
-    if (!f) f = F_LABEL;
-    float isz = fs * 1.15f, pad = h * 0.42f, tw = text_size(f, fs, label).x, gap = ic ? isz * 0.55f : 0;
-    if (w <= 0) w = tw + 2 * pad + (ic ? isz + gap : 0);
-    ImGui::SetCursorScreenPos(P(x, y));
-    ImGui::BeginDisabled(!enabled);
-    bool pressed = ui_invisible_button(id, S(w, h), ImGuiButtonFlags_EnableNav);
-    if (default_focus) ImGui::SetItemDefaultFocus();
-    bool hot = enabled && item_hot();
-    ImGui::EndDisabled();
-    if (hot && ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-    ImDrawList *dl = ImGui::GetWindowDrawList();
-    float r = fminf(14, h * 0.3f);
-    ImU32 fg = C_TEXT;
-    if (!enabled && kind == BTN_GHOST) {
-        fg = IM_COL32(159, 179, 194, 70);  // (an arrow with nowhere to go: just faded)
-    } else if (!enabled) {
-        dl->AddRectFilled(P(x, y), P(x + w, y + h), IM_COL32(255, 255, 255, 14), r * g_s);
-        dl->AddRect(P(x, y), P(x + w, y + h), IM_COL32(255, 255, 255, 30), r * g_s, 0, 1.2f * g_s);
-        fg = C_MUTED;
-    } else if (kind == BTN_PRIMARY) {
-        dl->AddRectFilled(P(x, y + 4), P(x + w, y + h + 6), IM_COL32(242, 181, 68, hot ? 70 : 40), r * g_s);  // (glow)
-        dl->AddRectFilled(P(x, y), P(x + w, y + h), hot ? IM_COL32(255, 206, 102, 255) : C_GOLD, r * g_s);
-        dl->AddRectFilled(P(x + 2, y + 2), P(x + w - 2, y + h * 0.48f), IM_COL32(255, 255, 255, hot ? 46 : 30), r * g_s,
-                          ImDrawFlags_RoundCornersTop);
-        fg = C_INK;
-    } else if (kind == BTN_SECONDARY || kind == BTN_DANGER) {
-        dl->AddRectFilled(P(x, y), P(x + w, y + h), hot ? IM_COL32(255, 255, 255, 34) : C_GLASS, r * g_s);
-        dl->AddRect(P(x, y), P(x + w, y + h), kind == BTN_DANGER ? IM_COL32(255, 138, 112, hot ? 200 : 120)
-                                              : IM_COL32(255, 255, 255, hot ? 90 : 42), r * g_s, 0, 1.2f * g_s);
-        if (kind == BTN_DANGER) fg = C_RED;
-    } else {
-        if (hot) dl->AddRectFilled(P(x, y), P(x + w, y + h), IM_COL32(255, 255, 255, 22), r * g_s);
-        fg = hot ? C_TEXT : C_SOFT;
-    }
-    float cx = x + (w - tw - (ic ? isz + gap : 0)) / 2, th = text_size(f, fs, label).y;
-    if (ic) icon(dl, ic, cx + isz / 2, y + h / 2, isz, fg), cx += isz + gap;
-    text(dl, f, fs, cx, y + (h - th) / 2, fg, label);
-    return pressed;
-}
-// an on / off switch (a button: A / click flips it)
-static bool toggle(const char *id, bool *v, float x, float y) {
-    float w = 54, h = 30;
-    ImGui::SetCursorScreenPos(P(x, y));
-    bool pressed = ui_invisible_button(id, S(w, h), ImGuiButtonFlags_EnableNav);
-    bool hot = item_hot();
-    if (pressed) *v = !*v;
-    ImDrawList *dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(P(x, y), P(x + w, y + h), *v ? IM_COL32(63, 191, 127, 255) : IM_COL32(255, 255, 255, hot ? 70 : 46),
-                      h / 2 * g_s);
-    float kx = *v ? x + w - h / 2 : x + h / 2;
-    dl->AddCircleFilled(P(kx, y + h / 2), (h / 2 - 3) * g_s, *v ? IM_COL32(255, 255, 255, 255) : C_SOFT);
-    return pressed;
-}
-
-// ---- the background: a night city of our own (sky, aurora, crescent moon, a tower with golden rings, lit windows),
-// drawn to cover the window (a 1280 x 720 picture, cropped to the window's shape)
-static void draw_art(ImDrawList *dl, ImVec2 o, ImVec2 ds) {
-    float k = fmaxf(ds.x / 1280, ds.y / 720);
-    ImVec2 off(o.x + (ds.x - 1280 * k) / 2, o.y + (ds.y - 720 * k) / 2);
-    auto A = [&](float x, float y) { return ImVec2(off.x + x * k, off.y + y * k); };
-    auto band = [&](float y0, float y1, ImU32 a, ImU32 b) { dl->AddRectFilledMultiColor(A(0, y0), A(1280, y1), a, a, b, b); };
-    band(0, 360, IM_COL32(5, 11, 23, 255), IM_COL32(11, 36, 54, 255));
-    band(360, 590, IM_COL32(11, 36, 54, 255), IM_COL32(23, 68, 81, 255));
-    band(590, 720, IM_COL32(23, 68, 81, 255), IM_COL32(42, 90, 92, 255));
-    for (int i = 0; i < 18; i++)  // (a soft teal aurora up left: stacked translucent discs)
-        dl->AddCircleFilled(A(320, 150), (640 - i * 34) * k, IM_COL32(63, 208, 201, 3), 64);
-    static const float stars[][4] = {{64, 48, 1.2f, .8f}, {142, 110, .9f, .6f}, {230, 36, 1.4f, .9f}, {318, 88, .8f, .5f},
-                                     {402, 22, 1.1f, .7f}, {470, 140, .9f, .5f}, {556, 64, 1.3f, .8f}, {640, 30, .8f, .6f},
-                                     {712, 118, 1, .6f}, {790, 52, 1.4f, .9f}, {860, 96, .9f, .5f}, {934, 28, 1.1f, .7f},
-                                     {1180, 60, 1.2f, .8f}, {1240, 132, .9f, .6f}, {1112, 210, .8f, .5f}, {96, 190, 1, .5f},
-                                     {276, 226, .8f, .4f}, {602, 198, .9f, .4f}, {760, 250, .8f, .4f}, {1004, 170, 1, .5f}};
-    float tw = (float)ImGui::GetTime();
-    for (int i = 0; i < 20; i++) {  // (a slow twinkle)
-        float a = stars[i][3] * (0.75f + 0.25f * sinf(tw * 1.3f + i * 1.7f));
-        dl->AddCircleFilled(A(stars[i][0], stars[i][1]), stars[i][2] * k * 1.2f, IM_COL32(223, 234, 240, (int)(a * 255)));
-    }
-    dl->AddCircleFilled(A(1060, 132), 38 * k, IM_COL32(244, 230, 191, 235), 48);  // crescent moon
-    dl->AddCircleFilled(A(1076, 120), 35 * k, IM_COL32(7, 19, 34, 255), 48);
-    dl->AddRectFilledMultiColor(A(874, 150), A(886, 670), IM_COL32(242, 181, 68, 0), IM_COL32(242, 181, 68, 0),
-                                IM_COL32(242, 181, 68, 60), IM_COL32(242, 181, 68, 60));  // the tower's light beam
-    static const short far_[][3] = {{0, 40, 452}, {40, 80, 420}, {80, 150, 462}, {150, 175, 404}, {175, 190, 382},
-                                    {190, 230, 404}, {230, 300, 470}, {300, 360, 432}, {360, 400, 410}, {400, 470, 482},
-                                    {470, 520, 396}, {520, 600, 440}, {600, 650, 416}, {650, 720, 470}, {720, 790, 432},
-                                    {790, 830, 406}, {830, 960, 462}, {960, 1000, 420}, {1000, 1070, 446},
-                                    {1070, 1110, 402}, {1110, 1180, 432}, {1180, 1240, 456}, {1240, 1280, 426}};
-    for (auto &b : far_) dl->AddRectFilled(A(b[0], b[2]), A(b[1], 720), IM_COL32(17, 48, 63, 255));
-    for (int i = 0; i < 16; i++)  // a warm glow over the city, low right
-        dl->AddCircleFilled(A(896, 640), (560 - i * 32) * k, IM_COL32(242, 181, 68, 5), 64);
-    ImVec2 tower[] = {A(866, 660), A(866, 340), A(872, 312), A(876, 236), A(880, 150), A(884, 236), A(888, 312),
-                      A(894, 340), A(894, 660)};
-    dl->AddConcavePolyFilled(tower, 9, IM_COL32(10, 31, 45, 255));
-    float ring_a = 0.75f + 0.25f * sinf(tw * 0.9f);
-    dl->AddEllipse(A(880, 300), ImVec2(30 * k, 6 * k), IM_COL32(242, 181, 68, (int)(215 * ring_a)), 0, 40, 2 * k);
-    dl->AddEllipse(A(880, 356), ImVec2(40 * k, 8 * k), IM_COL32(242, 181, 68, (int)(150 * ring_a)), 0, 40, 2 * k);
-    dl->AddEllipse(A(880, 420), ImVec2(50 * k, 10 * k), IM_COL32(242, 181, 68, (int)(100 * ring_a)), 0, 48, 2 * k);
-    dl->AddCircleFilled(A(880, 152), 4 * k, IM_COL32(255, 215, 122, 255));
-    static const short mid[][3] = {{0, 90, 520}, {95, 60, 470}, {160, 110, 545}, {275, 70, 500}, {340, 120, 560},
-                                   {465, 55, 455}, {525, 95, 530}, {625, 80, 495}, {710, 130, 560}, {935, 70, 480},
-                                   {1010, 110, 540}, {1125, 60, 465}, {1190, 90, 515}};
-    for (auto &b : mid) dl->AddRectFilled(A(b[0], b[2]), A(b[0] + b[1], 720), IM_COL32(10, 29, 43, 255));
-    static const short win[][3] = {{16, 540, 8}, {40, 540, 4}, {64, 560, 7}, {108, 490, 9}, {130, 510, 5}, {108, 530, 6},
-                                   {180, 565, 7}, {214, 565, 4}, {246, 585, 8}, {290, 520, 6}, {320, 540, 9},
-                                   {360, 580, 5}, {400, 580, 8}, {436, 600, 6}, {478, 475, 9}, {500, 500, 6},
-                                   {478, 525, 4}, {545, 550, 7}, {580, 570, 9}, {640, 515, 5}, {672, 535, 8},
-                                   {640, 555, 7}, {730, 580, 6}, {770, 580, 9}, {810, 600, 5}, {950, 500, 8},
-                                   {980, 520, 6}, {1030, 560, 9}, {1066, 580, 5}, {1096, 560, 7}, {1140, 485, 6},
-                                   {1164, 505, 9}, {1206, 535, 7}, {1244, 555, 5}};
-    for (auto &w : win) dl->AddRectFilled(A(w[0], w[1]), A(w[0] + 5, w[1] + 7), IM_COL32(242, 199, 102, w[2] * 26));
-    static const short near_[][3] = {{0, 120, 640}, {120, 210, 615}, {210, 330, 650}, {330, 470, 625}, {470, 600, 660},
-                                     {600, 760, 630}, {760, 900, 655}, {900, 1050, 620}, {1050, 1160, 645},
-                                     {1160, 1280, 610}};
-    for (auto &b : near_) dl->AddRectFilled(A(b[0], b[2]), A(b[1], 720), IM_COL32(4, 13, 22, 255));
-    for (int i = 0; i < 11; i++)
-        dl->AddCircleFilled(A(60 + i * 120.0f, i & 1 ? 696 : 690), 2 * k, IM_COL32(242, 181, 68, i & 1 ? 150 : 180));
-}
-
 // ---- first PLAY ever: the aspect ratio question, then how to open the in-game menu
 static bool g_tip_test;  // (LARECOMP_LAUNCHER_SHOT=<frame>:tip / :aspect)
 static bool g_video_test;  // (LARECOMP_LAUNCHER_SHOT=<frame>:video - the recommended video settings question)
-static bool begin_question(const char *id, float s) {
-    ImVec2 ds = ImGui::GetIO().DisplaySize;
-    ImGui::SetNextWindowPos(ImVec2(ds.x * 0.5f, ds.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(fminf(ds.x * 0.8f, 760 * s), 0));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(36 * s, 28 * s));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 16 * s);
-    ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0.03f, 0.07f, 0.12f, 0.97f));
-    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.95f, 0.71f, 0.27f, 0.5f));
-    bool open = ImGui::BeginPopupModal(id, NULL, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
-                                       ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize);
-    ImGui::PopStyleColor(2);
-    ImGui::PopStyleVar(2);
-    if (open) ImGui::SetWindowFontScale(1.25f);
-    return open;
+static bool begin_question(const char *id, float scale) {
+    return desktop::dialog(id, scale);
 }
 static bool aspect_prompt(float s) {
     bool done = false;
@@ -2590,13 +2371,10 @@ static bool aspect_prompt(float s) {
         ImGui::TextDisabled("%s", TR("You can change this any time in Settings.", "Dá para mudar isso quando quiser em Configurações."));
         ImGui::PopTextWrapPos();
         ImGui::Dummy(ImVec2(0, 14 * s));
-        float bw = 300 * s, gap = 20 * s;
-        ImGui::SetCursorPosX((ImGui::GetWindowWidth() - 2 * bw - gap) * 0.5f);
         int pick = -1;
-        ImGui::SetItemDefaultFocus();
-        if (ImGui::Button(TR("Authentic 16:9", "16:9 original"), ImVec2(bw, 44 * s))) pick = ASPECT_ORIGINAL;
-        ImGui::SameLine(0, gap);
-        if (ImGui::Button(TR("Unlocked (fill the screen)", "Livre (tela toda)"), ImVec2(bw, 44 * s))) pick = ASPECT_UNLOCKED;
+            if (desktop::action(TR("Authentic 16:9", "16:9 original"))) pick = ASPECT_ORIGINAL;
+        desktop::flow(225 * s);
+        if (desktop::action(TR("Unlocked (fill the screen)", "Livre (tela toda)"), true, true)) pick = ASPECT_UNLOCKED;
         if (pick >= 0) {
             g_settings.aspect = pick;
             g_settings.aspect_asked = true;
@@ -2604,7 +2382,7 @@ static bool aspect_prompt(float s) {
             ImGui::CloseCurrentPopup();
             done = true;
         }
-        ImGui::EndPopup();
+        desktop::end_dialog();
     }
     return done;
 }
@@ -2640,13 +2418,10 @@ static bool video_prompt(float s) {
         ImGui::TextDisabled("%s", TR("You can change this any time in Settings.", "Dá para mudar quando quiser em Configurações."));
         ImGui::PopTextWrapPos();
         ImGui::Dummy(ImVec2(0, 14 * s));
-        float bw = 300 * s, gap = 20 * s;
-        ImGui::SetCursorPosX((ImGui::GetWindowWidth() - 2 * bw - gap) * 0.5f);
         int pick = -1;
-        ImGui::SetItemDefaultFocus();
-        if (ImGui::Button(TR("Use the recommended", "Usar as recomendadas"), ImVec2(bw, 44 * s))) pick = 1;
-        ImGui::SameLine(0, gap);
-        if (ImGui::Button(TR("Keep mine", "Manter as minhas"), ImVec2(bw, 44 * s))) pick = 0;
+            if (desktop::action(TR("Use the recommended", "Usar as recomendadas"), true, true)) pick = 1;
+        desktop::flow(225 * s);
+        if (desktop::action(TR("Keep mine", "Manter as minhas"))) pick = 0;
         if (pick >= 0) {
             if (pick) settings_video_apply_recommended();
             rt_launcher_log("[launcher] recommended video settings %s\n", pick ? "applied" : "declined");
@@ -2655,7 +2430,7 @@ static bool video_prompt(float s) {
             ImGui::CloseCurrentPopup();
             done = true;
         }
-        ImGui::EndPopup();
+        desktop::end_dialog();
     }
     return done;
 }
@@ -2675,16 +2450,14 @@ static bool menu_tip(float s) {
         else ImGui::Text("Open it in game with F1 or Esc, or on a controller with the %s (or %s together).", home_en[fam], pad[fam]);
         ImGui::PopTextWrapPos();
         ImGui::Dummy(ImVec2(0, 14 * s));
-        ImGui::SetCursorPosX((ImGui::GetWindowWidth() - 180 * s) * 0.5f);
-        ImGui::SetItemDefaultFocus();
-        if (ImGui::Button("OK", ImVec2(180 * s, 44 * s)) || ImGui::IsKeyPressed(ImGuiKey_Enter) ||
+                if (desktop::action("OK") || ImGui::IsKeyPressed(ImGuiKey_Enter) ||
             ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown)) {
             g_settings.menu_tip_seen = true;
             settings_save();
             ImGui::CloseCurrentPopup();
             go = true;
         }
-        ImGui::EndPopup();
+        desktop::end_dialog();
     }
     return go;
 }
@@ -2775,20 +2548,19 @@ static void bugreport_prompt(float s) {
     ImGui::TextDisabled("%s", TR("Attach it to your GitHub issue.", "Anexe na sua issue do GitHub."));
     ImGui::PopTextWrapPos();
     ImGui::Dummy(ImVec2(0, 14 * s));
-    if (ImGui::Button(TR("Open the folder", "Abrir a pasta"), ImVec2(300 * s, 44 * s)))
+    if (desktop::action(TR("Open the folder", "Abrir a pasta")))
         reveal_folder(std::string(rt_data_root()) + "/bug-reports");
     ImGui::SameLine(0, 20 * s);
-    ImGui::SetItemDefaultFocus();
-    if (ImGui::Button("OK", ImVec2(300 * s, 44 * s)) || ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
+    if (desktop::action("OK") || ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
         ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))
         ImGui::CloseCurrentPopup();
-    ImGui::EndPopup();
+    desktop::end_dialog();
 }
 
 static void prelaunch_tab(float sc) {
     const ImVec4 gold(0.95f, 0.71f, 0.27f, 1);
     auto heading = [&](const char *t) {
-        ImGui::PushFont(g_font_menu);
+        ImGui::PushFont(g_fonts.medium);
         ImGui::TextColored(gold, "%s", t);
         ImGui::PopFont();
         ImGui::Separator();
@@ -2817,13 +2589,13 @@ static void prelaunch_tab(float sc) {
     static double gb = -1;
     if (gb < 0) gb = rt_game_files_size(g_root.c_str()) / 1e9;
     if (ImGui::Button(TR("Open the folder", "Abrir a pasta"))) reveal_folder(g_root);
-    ImGui::SameLine();
+    desktop::flow(195 * sc);
     static bool shot_del = getenv("LARECOMP_LAUNCHER_SHOT") && strstr(getenv("LARECOMP_LAUNCHER_SHOT"), ":askdelete");
     if (ImGui::Button(TR("Delete game files", "Apagar arquivos do jogo")) || shot_del)
         ImGui::OpenPopup("##delfiles"), shot_del = false;  // (test: :askdelete)
-    if (ImGui::BeginPopupModal("##delfiles", NULL, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar)) {
-        ImGui::PushFont(g_font_menu);
-        ImGui::TextColored(ImVec4(1, 0.72f, 0.4f, 1), "%s", TR("Are you sure?", "Tem certeza?"));
+    if (begin_question("##delfiles", sc)) {
+        ImGui::PushFont(g_fonts.medium);
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(desktop::warning), "%s", TR("Are you sure?", "Tem certeza?"));
         ImGui::PopFont();
         ImGui::Text(TR("This deletes ZA Recomp's copy of the game files (%.1f GB).",
                        "Isso apaga a cópia dos arquivos do jogo do ZA Recomp (%.1f GB)."), gb);
@@ -2835,19 +2607,19 @@ static void prelaunch_tab(float sc) {
             ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "Dev checkout: this is %s", where.c_str());
         }
         ImGui::Spacing();
-        if (ImGui::Button(TR("Delete", "Apagar"), ImVec2(220 * sc, 0))) {
+        if (desktop::action(TR("Delete", "Apagar"))) {
             stop_game_file_helpers();
             bool ok = rt_remove_game_files(g_root.c_str());  // (runtime/paths.c: only what the extraction made)
             set_job(ok ? "Game files deleted." : "Could not delete the game files (not in ZA Recomp's data folder?).", !ok);
             g_files_deleted = true, gb = -1;
             ImGui::CloseCurrentPopup();
         }
-        ImGui::SameLine();
+        desktop::flow(120 * sc);
+        const bool cancel = desktop::action(TR("Cancel", "Cancelar"));
         ImGui::SetItemDefaultFocus();
-        if (ImGui::Button(TR("Cancel", "Cancelar"), ImVec2(220 * sc, 0)) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) ||
-            ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+        if (cancel || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
             ImGui::CloseCurrentPopup();
-        ImGui::EndPopup();
+        desktop::end_dialog();
     }
     ImGui::Spacing();
     ImGui::Spacing();
@@ -2869,8 +2641,8 @@ static void prelaunch_tab(float sc) {
     static const SDL_DialogFileFilter font_f[] = {{"Switch fonts", "bfttf;ttf"}};
     if (ImGui::Button(TR("Import fonts", "Importar fontes"))) SDL_ShowOpenFileDialog(picked_fonts, NULL, g_launcher_win, font_f, 1, NULL, true);
     if (fs || fe) {
-        ImGui::SameLine();
-        if (ImGui::Button(TR("Use substitute font", "Usar fonte substituta"))) remove_fonts();
+        desktop::flow(205 * sc);
+        if (desktop::action(TR("Use substitute font", "Usar fonte substituta"))) remove_fonts();
     }
 }
 
@@ -2881,28 +2653,6 @@ static bool g_changing_folder;  // Play page: "Change game folder" pressed on a 
 static bool g_focus_play;       // put the controller's cursor on PLAY (opening, back from a page)
 
 // a status line's kind for the bottom bar
-struct Status { ImU32 dot; std::string text; };
-
-static void page_title(ImDrawList *dl, float x, float y, const char *kicker, const char *title) {
-    if (kicker && *kicker) text(dl, F_SMALL, 13, x, y, C_TEAL, kicker), y += 24;
-    text(dl, F_H1, 46, x, y, C_TEXT, title);
-}
-
-// chips under the Play page's title: version, mods on, the save's date
-static float chip(ImDrawList *dl, float x, float y, int ic, const std::string &t, ImU32 accent = 0) {
-    float tw = text_size(F_BODY, 14, t.c_str()).x, w = tw + 30 + 22, h = 34;
-    dl->AddRectFilled(P(x, y), P(x + w, y + h), IM_COL32(255, 255, 255, 18), h / 2 * g_s);
-    dl->AddRect(P(x, y), P(x + w, y + h), accent ? accent : IM_COL32(255, 255, 255, 32), h / 2 * g_s, 0, 1.2f * g_s);
-    if (ic == IC_NONE && accent) {  // (a warning: "!" in a ring)
-        dl->AddCircle(P(x + 22, y + h / 2), 7.5f * g_s, accent, 0, 1.6f * g_s);
-        dl->AddLine(P(x + 22, y + h / 2 - 4), P(x + 22, y + h / 2 + 1), accent, 1.8f * g_s);
-        dl->AddCircleFilled(P(x + 22, y + h / 2 + 4), 1.1f * g_s, accent);
-    } else
-        icon(dl, ic, x + 22, y + h / 2, 16, accent ? accent : C_TEAL);
-    text(dl, F_BODY, 14, x + 36, y + (h - text_size(F_BODY, 14, t.c_str()).y) / 2, C_TEXT, t.c_str());
-    return w;
-}
-
 static int mods_on_count(void) {
     int n = 0;
     for (auto &m : g_mods) n += m.on;
@@ -3245,48 +2995,664 @@ static uint64_t party_icon(const PartyMon &m) {  // 0: none (yet)
 }
 
 // the panel: up to six cards (icon, name, level) - drawn only with a save that has a party
-static float party_panel(ImDrawList *dl, float x, float y, float w) {
+static bool back_pressed() {
+    return ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false);
+}
+
+static void page_heading(const char *title, const char *description = nullptr) {
+    desktop::heading(title, g_fonts.title);
+    if (description) desktop::paragraph(description);
+    ImGui::Spacing();
+}
+
+static void section_heading(const char *title) {
+    desktop::heading(title, g_fonts.medium);
+    ImGui::Separator();
+}
+
+static void party_panel(float scale) {
     if (g_party_time != g_save_time) party_load();
-    if (g_party.empty()) return 0;
+    if (g_party.empty()) return;
     if (g_party_icons_proc && plat_proc_wait(g_party_icons_proc, false) >= 0)
-        g_party_icons_proc = 0, g_party_icons.clear();  // (made: looked for again)
-    text(dl, F_LABEL, 13, x, y, C_GOLD_HI, TR("YOUR TEAM", "SEU TIME"));
-    y += 26;
-    float gap = 10, cw = (w - gap * 5) / 6, ch = cw + 44;
-    for (size_t i = 0; i < g_party.size(); i++) {
-        const PartyMon &m = g_party[i];
-        float cx = x + i * (cw + gap);
-        panel(dl, cx, y, cw, ch, IM_COL32(8, 19, 31, 200), m.shiny ? IM_COL32(255, 215, 122, 110) : C_LINE, 14);
-        float is = cw - 30;  // (inset: the art touched the card's border)
-        if (uint64_t tex = party_icon(m))
-            dl->AddImage((ImTextureID)tex, P(cx + 15, y + 12), P(cx + 15 + is, y + 12 + is));
-        else {  // (no icon: a ball drawn in its place)
-            ImVec2 c = P(cx + cw / 2, y + 12 + is / 2);
-            float r = is * 0.3f * g_s;
-            dl->AddCircleFilled(c, r, IM_COL32(255, 255, 255, 30), 32);
-            dl->AddLine(ImVec2(c.x - r, c.y), ImVec2(c.x + r, c.y), IM_COL32(255, 255, 255, 60), 2 * g_s);
-            dl->AddCircle(c, r * 0.3f, IM_COL32(255, 255, 255, 60), 16, 2 * g_s);
-        }
-        if (m.shiny) {  // a five-pointed star, drawn (the start screen's font has no U+2605: it showed "?")
-            ImVec2 c = P(cx + cw - 13, y + 13), pts[10];
-            for (int k = 0; k < 10; k++) {
-                float a = -1.5707963f + k * 0.6283185f, r = (k & 1 ? 2.6f : 6.5f) * g_s;
-                pts[k] = ImVec2(c.x + cosf(a) * r, c.y + sinf(a) * r);
+        g_party_icons_proc = 0, g_party_icons.clear();
+    section_heading(TR("Your team", "Seu time"));
+    int columns = std::clamp((int)(ImGui::GetContentRegionAvail().x / (104 * scale)), 1, 6);
+    if (ImGui::BeginTable("##team", columns, ImGuiTableFlags_SizingStretchSame)) {
+        for (const PartyMon &mon : g_party) {
+            ImGui::TableNextColumn();
+            const float size = std::min(64 * scale, ImGui::GetContentRegionAvail().x);
+            if (uint64_t tex = party_icon(mon)) ImGui::Image((ImTextureID)tex, {size, size});
+            else {
+                ImVec2 at = ImGui::GetCursorScreenPos();
+                ImGui::Dummy({size, size});
+                desktop::mark(ImGui::GetWindowDrawList(), {at.x + size * .25f, at.y + size * .25f}, size * .5f, desktop::muted);
             }
-            dl->AddConcavePolyFilled(pts, 10, C_GOLD_HI);
+            desktop::paragraph(mon.egg ? TR("Egg", "Ovo") : mon.name.c_str(), desktop::text);
+            if (!mon.egg) {
+                if (mon.shiny) desktop::status(TR("Shiny", "Brilhante"), desktop::accent);
+                ImGui::TextDisabled(TR("Lv. %d", "Nv. %d"), mon.level);
+            }
         }
-        const char *nm = m.egg ? TR("Egg", "Ovo") : m.name.c_str();
-        float nw = fminf(text_size(F_BODY, 13, nm).x, cw - 8);
-        dl->PushClipRect(P(cx + 4, y), P(cx + cw - 4, y + ch), true);
-        text(dl, F_BODY, 13, cx + (cw - nw) / 2, y + cw - 8, C_TEXT, nm);
-        dl->PopClipRect();
-        if (!m.egg) {
-            char lv[24];
-            snprintf(lv, sizeof lv, TR("Lv. %d", "Nv. %d"), m.level);
-            text(dl, F_LABEL, 13, cx + (cw - text_size(F_LABEL, 13, lv).x) / 2, y + cw + 12, C_TEAL, lv);
+        ImGui::EndTable();
+    }
+}
+
+struct ReleaseView {
+    std::string tag, url, error, updated, zip;
+    long long size;
+    int rebuild, state;
+};
+
+static ReleaseView release_state() {
+    pthread_mutex_lock(&g_update_lock);
+    ReleaseView view{g_update_tag, g_update_url, g_upd_error, g_updated_tag, g_upd_zip, g_update_size, g_update_rebuild, g_upd_state.load()};
+    pthread_mutex_unlock(&g_update_lock);
+#ifdef _WIN32
+    if (view.state == UPD_DONE) {
+        rt_launcher_log("[update] starting the new version\n");
+        if (plat_relaunch()) exit(0);
+        rt_paths_restart();
+    }
+    static const bool auto_update = getenv("LARECOMP_UPDATE_AUTO") != nullptr;
+    if (!view.tag.empty() && !view.url.empty() && view.state == UPD_IDLE && (auto_update || g_update_go)) {
+        g_update_go = false;
+        g_upd_state = UPD_DOWNLOAD;
+        pthread_t thread;
+        if (pthread_create(&thread, nullptr, upd_thread, nullptr) == 0) pthread_detach(thread);
+        else g_upd_state = UPD_IDLE;
+        view.state = g_upd_state.load();
+    }
+#endif
+    return view;
+}
+
+static void draw_release(const ReleaseView &view, float scale, bool busy) {
+    if (view.tag.empty() && view.updated.empty() && view.state == UPD_IDLE) return;
+    section_heading(TR("Application updates", "Atualizações do aplicativo"));
+    if (view.state == UPD_FAILED) {
+        desktop::status((std::string(TR("Update failed: ", "Falha na atualização: ")) + view.error).c_str(), desktop::error);
+        if (desktop::action(TR("Open release page", "Abrir página da versão"))) SDL_OpenURL((RELEASE_PAGE + view.tag).c_str());
+        return;
+    }
+    if (view.state != UPD_IDLE && view.state != UPD_DONE) {
+        float fraction = -1;
+        std::string message;
+        if (view.state == UPD_DOWNLOAD) {
+            message = std::string(TR("Downloading ", "Baixando ")) + tag_label(view.tag, false);
+            if (view.size > 0) {
+                struct stat info;
+                if (stat(view.zip.c_str(), &info) == 0) {
+                    fraction = std::min(1.0, (double)info.st_size / view.size);
+                    message += " · " + std::to_string((int)(fraction * 100)) + "%";
+                }
+            }
+        } else if (view.state == UPD_UNPACK) message = TR("Unpacking the update…", "Descompactando a atualização…");
+        else message = TR("Installing the update…", "Instalando a atualização…");
+        desktop::status(message.c_str(), desktop::accent);
+        desktop::progress(fraction, scale);
+        return;
+    }
+    if (view.tag.empty()) {
+        if (!view.updated.empty()) desktop::status(
+            (std::string(TR("Updated to ", "Atualizado para ")) + tag_label(view.updated, false)).c_str(), desktop::positive);
+        return;
+    }
+    desktop::status((std::string(TR("Available: ", "Disponível: ")) + tag_label(view.tag, false)).c_str(), desktop::accent);
+    if (desktop::action(TR("Release notes", "Notas da versão"))) SDL_OpenURL((RELEASE_PAGE + view.tag).c_str());
+#ifdef _WIN32
+    if (!view.url.empty() && !busy) {
+        desktop::flow(150 * scale);
+        static bool test = getenv("LARECOMP_LAUNCHER_SHOT") && strstr(getenv("LARECOMP_LAUNCHER_SHOT"), ":askupdate");
+        if (desktop::action(TR("Update now", "Atualizar agora"), true, true) || test) {
+            ImGui::OpenPopup("##updask");
+            test = false;
+        }
+        if (begin_question("##updask", scale)) {
+            desktop::heading(TR("Install this update?", "Instalar esta atualização?"), g_fonts.medium);
+            if (view.size > 0) ImGui::Text(TR("Download size: %.0f MB", "Tamanho do download: %.0f MB"), view.size / 1e6);
+            desktop::paragraph(TR("The app replaces its program files and restarts. Saves, mods and settings are kept.",
+                                  "O aplicativo troca os arquivos do programa e reinicia. Saves, mods e configurações são mantidos."));
+            if (view.rebuild != 0)
+                desktop::paragraph(view.rebuild == 1 ?
+                    TR("This release recompiles the game before you can play.", "Esta versão recompila o jogo antes de jogar.") :
+                    TR("This release may need to recompile the game.", "Esta versão pode precisar recompilar o jogo."), desktop::warning);
+            if (desktop::action(TR("Install update", "Instalar atualização"), true, true)) {
+                g_update_go = true;
+                ImGui::CloseCurrentPopup();
+            }
+            desktop::flow(120 * scale);
+            bool cancel = desktop::action(TR("Cancel", "Cancelar"));
+            ImGui::SetItemDefaultFocus();
+            if (cancel || back_pressed()) ImGui::CloseCurrentPopup();
+            desktop::end_dialog();
         }
     }
-    return 26 + ch;
+#else
+    (void)busy;
+#endif
+}
+
+static bool draw_play(SDL_Window *win, std::string &status, bool busy, bool preview_busy,
+                      bool back, float scale) {
+    pthread_mutex_lock(&g_lock);
+    const std::string source = g_src, job = g_job, detail = g_fail_detail;
+    const bool failed = g_job_failed;
+    const int failure = g_fail;
+    pthread_mutex_unlock(&g_lock);
+    const bool ready = status.empty();
+    page_heading("Pokémon Legends: Z-A");
+    if (ready && !g_changing_folder && !busy) desktop::status(TR("Installation ready", "Instalação pronta"), desktop::positive);
+    else if (!busy) desktop::status(ready ? TR("Existing installation available", "Instalação existente disponível") :
+                                TR("Preparation required", "Preparação necessária"), desktop::warning);
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+
+    if (busy) {
+        const bool compiling = g_build_frac >= 0, mods = g_mods_only;
+        const char *stage = mods ? TR("Preparing a code mod", "Preparando um mod de código")
+                          : compiling ? TR("Compiling the game", "Compilando o jogo")
+                          : TR("Preparing game files", "Preparando os arquivos do jogo");
+        desktop::heading(stage, g_fonts.medium);
+        if (!job.empty()) desktop::paragraph(job.c_str());
+        const bool determinate = preview_busy || compiling || g_total > 0;
+        const float f = preview_busy ? .62f : determinate ? extract_progress() : -1.0f;
+        desktop::progress(f, scale);
+        if (determinate) ImGui::Text("%d%%", (int)(f * 100));
+        desktop::paragraph(TR("You can leave this window open while preparation runs.",
+                              "Você pode deixar esta janela aberta durante a preparação."));
+        if (compiling && desktop::action(TR("Cancel compilation", "Cancelar compilação"), !g_cancel_build))
+            g_cancel_build = true;
+        return false;
+    }
+
+    if (!ready || g_changing_folder) {
+        const bool rebuild = !ready && source.empty() && check_copied_files(g_root).empty();
+        const bool mod_code = rebuild && status == MOD_CODE_UNBUILT;
+        const bool restart = rebuild && status == MOD_PATCH_RESTART;
+        const char *title = restart ? TR("Restart required", "Reinício necessário")
+                          : mod_code ? TR("Compile the code mod", "Compilar o mod de código")
+                          : rebuild ? TR("Rebuild game code", "Recompilar o código do jogo")
+                          : ready ? TR("Change game folder", "Trocar pasta do jogo")
+                                  : TR("Set up your game", "Prepare o seu jogo");
+        desktop::heading(title, g_fonts.medium);
+        if (failed) {
+            ImGui::Spacing();
+            desktop::status(failure ? fail_head(failure, g_pt) : job.c_str(), desktop::error);
+            if (!detail.empty()) desktop::paragraph(detail.c_str());
+            if (failure) desktop::paragraph(build_under_wine(failure) ? wine_build_hint(g_pt) : fail_hint(failure, g_pt));
+        }
+        if (restart) desktop::paragraph(TR("Restart to apply the changed code patches, then compile.",
+                                            "Reinicie para aplicar as mudanças nos patches de código e compile."));
+        else if (mod_code) desktop::paragraph(TR("Compile the enabled code mods once before playing.",
+                                                  "Compile os mods de código ativados uma vez antes de jogar."));
+        else if (rebuild) desktop::paragraph(TR("Your game files are already imported. Compile the code for this build.",
+                                                 "Os arquivos do jogo já foram importados. Compile o código para esta versão."));
+        else {
+            desktop::paragraph(TR("Choose or drop a folder with your own game files. You can use extracted exefs and romfs, "
+                                   "an XCI or NSP with your keys, or a NUP. Place any update and DLC NSPs alongside the base game.",
+                                   "Escolha ou arraste uma pasta com seus próprios arquivos do jogo. Use exefs e romfs extraídos, "
+                                   "um XCI ou NSP com suas chaves, ou um NUP. Coloque a atualização e DLC em NSP junto ao jogo base."));
+            ImGui::Spacing();
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {14 * scale, 12 * scale});
+            ImGui::BeginChild("##source", {0, 0}, ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY |
+                ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NavFlattened);
+            ImGui::PopStyleVar();
+            desktop::heading(TR("Source folder", "Pasta de origem"), g_fonts.medium);
+            desktop::paragraph(source.empty() ? TR("No folder selected", "Nenhuma pasta selecionada") : source.c_str());
+            if (desktop::action(TR("Choose folder…", "Escolher pasta…")))
+                SDL_ShowOpenFolderDialog(picked, nullptr, win, nullptr, false);
+            ImGui::EndChild();
+        }
+        ImGui::Spacing();
+        if (restart) {
+            if (desktop::action(TR("Restart now", "Reiniciar agora"), true, true)) {
+#ifdef _WIN32
+                if (plat_relaunch()) exit(0);
+#endif
+                rt_paths_restart();
+            }
+        } else if (desktop::action(rebuild ? TR("Compile now", "Compilar agora") : TR("Prepare game", "Preparar jogo"),
+                                   rebuild || !source.empty(), true)) {
+            pthread_mutex_lock(&g_lock);
+            g_busy = true;
+            pthread_mutex_unlock(&g_lock);
+            pthread_t thread;
+            if (pthread_create(&thread, nullptr, extract_thread, nullptr) == 0) pthread_detach(thread);
+            else {
+                pthread_mutex_lock(&g_lock);
+                g_busy = false;
+                pthread_mutex_unlock(&g_lock);
+                set_job("Could not start game preparation.", true);
+            }
+        }
+        if (g_changing_folder && ready) {
+            desktop::flow(115 * scale);
+            if (desktop::action(TR("Cancel", "Cancelar")) || back) g_changing_folder = false, g_focus_play = true;
+        }
+        return false;
+    }
+
+    if (!g_save_scanned) saves_scan();
+    const DlcState dlc = mega_dimension_dlc(g_root);
+    std::string version = std::string(TR("Game version ", "Versão do jogo ")) + game_version(g_root);
+    if (dlc == DLC_OFFICIAL || is_dir(g_root + "/aoc")) version += " · DLC";
+    desktop::paragraph(version.c_str());
+    if (dlc == DLC_NOT_OFFICIAL)
+        desktop::status(TR("The Mega Dimension DLC is not official. Choose the official NSP to start its mission.",
+                           "O DLC Mega Dimension não é oficial. Escolha o NSP oficial para iniciar a missão."), desktop::warning);
+    ImGui::Spacing();
+    bool pressed = desktop::action(TR("Play", "Jogar"), true, true, 120 * scale);
+    if (g_focus_play) ImGui::SetKeyboardFocusHere(-1), g_focus_play = false;
+    desktop::flow(245 * scale);
+    if (desktop::action(TR("Change game folder", "Trocar pasta do jogo"))) {
+        g_changing_folder = true;
+        pthread_mutex_lock(&g_lock);
+        g_src.clear();
+        pthread_mutex_unlock(&g_lock);
+    }
+    ImGui::Spacing();
+    const std::string profile = std::string(TR("Profile: ", "Perfil: ")) + rt_profile_label(rt_profile(), g_pt);
+    if (desktop::action(profile.c_str()) || g_profiles_test) {
+        ImGui::OpenPopup("##profiles");
+        g_profiles_test = false;
+    }
+    profiles_prompt(scale);
+#ifdef _WIN32
+    desktop::flow(170 * scale);
+    if (desktop::action(TR("Change app version", "Mudar versão do aplicativo"))) ImGui::OpenPopup("##versions");
+    versions_prompt(scale);
+#endif
+    ImGui::TextDisabled(TR("%d enabled mods", "%d mods ativos"), mods_on_count());
+    if (g_save_time) desktop::paragraph((std::string(TR("Last save: ", "Último save: ")) + fmt_time(g_save_time)).c_str());
+    party_icons_kick();
+    shader_code_kick();
+    party_panel(scale);
+
+    if (g_play_pending) pressed = true, g_play_pending = false;
+    if (pressed && !(status = check_game_files(g_root)).empty()) {
+        rt_launcher_log("[launcher] PLAY: the game files aren't ready any more (%s)\n", status.c_str());
+        pressed = false;
+    }
+    if (g_settings.video_rec == VREC_ASK && g_video_rec.known && settings_video_matches_recommended())
+        g_settings.video_rec = VREC_DONE, settings_save();
+    bool play = false;
+    if (pressed) {
+        if (g_settings.video_rec == VREC_ASK && g_video_rec.known) ImGui::OpenPopup("##videorec");
+        else if (!g_settings.menu_tip_seen) ImGui::OpenPopup("##menutip");
+        else play = true;
+    }
+    if (!g_bug_looked) {
+        g_bug_looked = true;
+        char zip[300] = "";
+        if (FILE *file = fopen("bug-reports/new.txt", "rb")) {
+            if (!fgets(zip, sizeof zip, file)) zip[0] = 0;
+            fclose(file);
+            remove("bug-reports/new.txt");
+        }
+        zip[strcspn(zip, "\r\n")] = 0;
+        if (zip[0]) g_bug_zip = zip, ImGui::OpenPopup("##bugreport");
+    }
+    bugreport_prompt(scale);
+    damaged_prompt(scale);
+    program_prompt(scale);
+    if (g_tip_test) ImGui::OpenPopup(g_settings.aspect_asked ? "##menutip" : "##aspect"), g_tip_test = false;
+    if (g_video_test && g_video_rec.known) ImGui::OpenPopup("##videorec"), g_video_test = false;
+    if (video_prompt(scale) || aspect_prompt(scale)) {
+        if (g_settings.menu_tip_seen) play = true;
+        else ImGui::OpenPopup("##menutip");
+    }
+    return menu_tip(scale) || play;
+}
+
+static void draw_mods(SDL_Window *win, float scale) {
+    page_heading(TR("Mods", "Mods"), TR("Install file replacements and code mods. Higher entries take priority when files conflict.",
+                                      "Instale substituições de arquivos e mods de código. Entradas mais altas têm prioridade."));
+    const bool installing = g_mod_busy;
+    static const SDL_DialogFileFilter archives[] = {{"Mods (.zip, .rar, .7z)", "zip;rar;7z"}};
+    if (desktop::action(TR("Install archive…", "Instalar arquivo…"), !installing, true))
+        SDL_ShowOpenFileDialog(picked_mod, nullptr, win, archives, 1, nullptr, false);
+    desktop::flow(180 * scale);
+    if (desktop::action(TR("Install folder…", "Instalar pasta…"), !installing))
+        SDL_ShowOpenFolderDialog(picked_mod, nullptr, win, nullptr, false);
+    desktop::flow(200 * scale);
+    if (desktop::action(TR("Open mods folder", "Abrir pasta de mods"))) {
+        mkdir("mods", 0755);
+        reveal_folder("mods");
+    }
+    pthread_mutex_lock(&g_mod_lock);
+    const auto msg = g_mod_msg;
+    const bool failed = g_mod_failed;
+    pthread_mutex_unlock(&g_mod_lock);
+    if (installing) {
+        desktop::status(TR("Installing mod…", "Instalando mod…"), desktop::accent);
+        desktop::progress(-1, scale);
+    } else if (!msg.empty()) desktop::status(msg.c_str(), failed ? desktop::error : desktop::positive);
+    ImGui::Spacing();
+    section_heading(TR("Installed mods", "Mods instalados"));
+    if (g_mods.empty()) {
+        desktop::heading(TR("No mods installed", "Nenhum mod instalado"), g_fonts.medium);
+        desktop::paragraph(TR("Choose an archive or folder above, or drop it anywhere on this page.",
+                              "Escolha um arquivo ou pasta acima ou arraste para esta página."));
+    } else ImGui::TextDisabled(TR("%d of %d enabled · applies next launch", "%d de %d ativos · vale na próxima abertura"),
+                               mods_on_count(), (int)g_mods.size());
+
+    int move_from = -1, move_to = -1;
+    bool changed = false;
+    static std::string remove_name, code_name;
+    bool remove = false, run_code = false;
+    for (int i = 0; i < (int)g_mods.size(); ++i) {
+        auto &mod = g_mods[i];
+        ImGui::PushID(mod.name.c_str());
+        desktop::heading(mod.name.c_str(), g_fonts.medium);
+        ImGui::TextDisabled(mod.files == 1 ? TR("%d file", "%d arquivo") : TR("%d files", "%d arquivos"), mod.files);
+        changed |= desktop::switch_button(TR("Enabled", "Ativo"), &mod.on);
+        if (mod.code) {
+            desktop::flow(115 * scale);
+            bool code = mod.code_on;
+            if (desktop::switch_button(TR("Code", "Código"), &code)) {
+                if (code) code_name = mod.name, run_code = true;
+                else mod.code_on = false, changed = true;
+            }
+        }
+        desktop::flow(ImGui::GetFrameHeight() * 3 + ImGui::GetStyle().ItemSpacing.x * 2);
+        if (desktop::icon_button("##up", desktop::Icon::Up, TR("Raise priority", "Aumentar prioridade"), i > 0))
+            move_from = i, move_to = i - 1;
+        ImGui::SameLine();
+        if (desktop::icon_button("##down", desktop::Icon::Down, TR("Lower priority", "Diminuir prioridade"), i + 1 < (int)g_mods.size()))
+            move_from = i, move_to = i + 1;
+        ImGui::SameLine();
+        if (desktop::icon_button("##delete", desktop::Icon::Trash, TR("Delete mod", "Apagar mod"))) remove_name = mod.name, remove = true;
+        ImGui::Separator();
+        ImGui::PopID();
+    }
+    if (move_from >= 0) std::swap(g_mods[move_from], g_mods[move_to]), changed = true;
+    if (run_code) ImGui::OpenPopup("##codemod");
+    if (remove) ImGui::OpenPopup("##rmmod");
+    if (begin_question("##codemod", scale)) {
+        desktop::heading(TR("Run this mod’s code?", "Rodar o código deste mod?"), g_fonts.medium);
+        desktop::paragraph(code_name.c_str(), desktop::text);
+        desktop::paragraph(TR("Code mods run with the same permissions as the game. Enable code only for mods you trust. "
+                              "A mod can crash the game if it targets a different game version.",
+                              "Mods de código rodam com as mesmas permissões do jogo. Ative apenas mods em que confia. "
+                              "Um mod feito para outra versão pode travar o jogo."));
+        if (desktop::action(TR("Enable code", "Ativar código"), true, true)) {
+            for (auto &mod : g_mods) if (mod.name == code_name) mod.code_on = true;
+            rt_launcher_log("[launcher] mod code on: %s\n", code_name.c_str());
+            changed = true;
+            ImGui::CloseCurrentPopup();
+        }
+        desktop::flow(105 * scale);
+        const bool cancel = desktop::action(TR("Cancel", "Cancelar"));
+        ImGui::SetItemDefaultFocus();
+        if (cancel || back_pressed()) ImGui::CloseCurrentPopup();
+        desktop::end_dialog();
+    }
+    if (begin_question("##rmmod", scale)) {
+        desktop::heading(TR("Delete this mod?", "Apagar este mod?"), g_fonts.medium);
+        desktop::paragraph(remove_name.c_str(), desktop::text);
+        desktop::paragraph(TR("This deletes its folder from mods/. To keep its files, turn it off instead.",
+                              "Isso apaga a pasta em mods/. Para guardar os arquivos, desative o mod."));
+        if (desktop::action(TR("Delete mod", "Apagar mod"))) {
+            if (plat_remove_tree(("mods/" + remove_name).c_str())) {
+                rt_launcher_log("[launcher] mod deleted: %s\n", remove_name.c_str());
+                g_mods_changed = true;
+            } else {
+                pthread_mutex_lock(&g_mod_lock);
+                g_mod_msg = TR("Couldn't delete the mod folder.", "Não deu para apagar a pasta do mod.");
+                g_mod_failed = true;
+                pthread_mutex_unlock(&g_mod_lock);
+            }
+            ImGui::CloseCurrentPopup();
+        }
+        desktop::flow(105 * scale);
+        const bool cancel = desktop::action(TR("Cancel", "Cancelar"));
+        ImGui::SetItemDefaultFocus();
+        if (cancel || back_pressed()) ImGui::CloseCurrentPopup();
+        desktop::end_dialog();
+    }
+    if (changed) mods_store();
+}
+
+static void draw_saves(SDL_Window *win, float scale) {
+    import_save();
+    save_export();
+    static std::string last_msg;
+    if (g_save_msg != last_msg) last_msg = g_save_msg, g_save_scanned = false;
+    if (!g_save_scanned) saves_scan();
+    page_heading(TR("Saves", "Saves"));
+    section_heading(TR("Current save", "Save atual"));
+    desktop::paragraph((std::string(TR("Profile: ", "Perfil: ")) + rt_profile_label(rt_profile(), g_pt)).c_str());
+    if (g_save_time) desktop::status((fmt_time(g_save_time) + " · " + fmt_size(g_save_bytes)).c_str(), desktop::positive);
+    else desktop::paragraph(TR("No save yet", "Nenhum save ainda"));
+    if (desktop::action(TR("Import save…", "Importar save…"), true, true))
+        SDL_ShowOpenFolderDialog(picked_save, nullptr, win, nullptr, false);
+    desktop::flow(165 * scale);
+    if (desktop::action(TR("Export to ZIP…", "Exportar para ZIP…"), g_save_time != 0)) {
+        static const SDL_DialogFileFilter zip[] = {{"ZIP", "zip"}};
+        static std::string name;
+        name = rt_profile()[0] ? std::string("ZA Recomp save - ") + rt_profile() + ".zip" : "ZA Recomp save.zip";
+        SDL_ShowSaveFileDialog(picked_export, nullptr, win, zip, 1, name.c_str());
+    }
+    desktop::flow(150 * scale);
+    if (desktop::action(TR("Open save folder", "Abrir pasta"))) {
+        save_root_make();
+        reveal_folder(save_root());
+    }
+    desktop::paragraph(TR("Choose a folder containing the main save, or drop that folder or a ZIP here. "
+                          "Import from the same game version or an older one.",
+                          "Escolha uma pasta com o save main ou arraste a pasta ou ZIP para cá. "
+                          "Importe da mesma versão do jogo ou de uma mais antiga."));
+    if (!g_save_msg.empty()) desktop::status(g_save_msg.c_str(), g_save_failed ? desktop::error : desktop::positive);
+    ImGui::Spacing();
+    section_heading(TR("Backups", "Backups"));
+    desktop::paragraph(TR("The current save is backed up before an import or restore.",
+                          "O save atual vira backup antes de importar ou restaurar."));
+    if (g_backups.empty()) desktop::paragraph(TR("No backups yet", "Nenhum backup ainda"));
+    static std::string confirm_dir;
+    bool request_restore = false;
+    for (const auto &backup : g_backups) {
+        ImGui::PushID(backup.dir.c_str());
+        desktop::paragraph(fmt_time(backup.when).c_str(), desktop::text);
+        desktop::flow(120 * scale);
+        if (desktop::action(TR("Restore…", "Restaurar…"))) confirm_dir = backup.dir, request_restore = true;
+        desktop::paragraph(backup.dir.c_str());
+        ImGui::Separator();
+        ImGui::PopID();
+    }
+    if (request_restore) ImGui::OpenPopup("##restore_q");
+    if (begin_question("##restore_q", scale)) {
+        desktop::heading(TR("Restore this backup?", "Restaurar este backup?"), g_fonts.medium);
+        desktop::paragraph(confirm_dir.c_str());
+        desktop::paragraph(TR("The save you have now becomes a backup too.", "O save que você tem agora também vira um backup."));
+        if (desktop::action(TR("Restore", "Restaurar"), true, true)) {
+            save_restore(confirm_dir);
+            confirm_dir.clear();
+            ImGui::CloseCurrentPopup();
+        }
+        desktop::flow(105 * scale);
+        const bool cancel = desktop::action(TR("Cancel", "Cancelar"));
+        ImGui::SetItemDefaultFocus();
+        if (cancel || back_pressed()) {
+            confirm_dir.clear();
+            ImGui::CloseCurrentPopup();
+        }
+        desktop::end_dialog();
+    }
+}
+
+static void draw_about(float scale) {
+    page_heading(desktop::product);
+    desktop::paragraph(LARECOMP_VERSION, desktop::accent);
+    desktop::paragraph(TR("An independent fork of ZA Recomp for playing Pokémon Legends: Z-A on PC through static "
+                          "recompilation. The project builds on Hexveil404’s ZA Recomp and Peiikai’s LAS Recomp.",
+                          "Um fork independente do ZA Recomp para jogar Pokémon Legends: Z-A no PC por recompilação "
+                          "estática. O projeto é baseado no ZA Recomp de Hexveil404 e no LAS Recomp de Peiikai."));
+    desktop::paragraph(TR("Bring your own game files. NVIDIA, Nintendo, and The Pokémon Company do not endorse this project.",
+                          "Use seus próprios arquivos do jogo. Este projeto não é endossado pela NVIDIA, Nintendo ou The Pokémon Company."));
+    ImGui::Spacing();
+    section_heading(TR("Project and support", "Projeto e suporte"));
+    if (desktop::action(TR("Project repository", "Repositório do projeto")))
+        SDL_OpenURL("https://github.com/dotnought/ZA-Recomp-NVIDIAfied");
+    desktop::flow(195 * scale);
+    if (desktop::action(TR("Report a problem", "Relatar um problema")))
+        SDL_OpenURL("https://github.com/dotnought/ZA-Recomp-NVIDIAfied/issues");
+    desktop::flow(165 * scale);
+    if (desktop::action(TR("Open logs folder", "Abrir pasta de logs"))) reveal_folder("logs");
+    if (desktop::action(TR("Upstream project", "Projeto original"))) SDL_OpenURL("https://github.com/Hexveil404/PokeZ-ARecomp");
+}
+
+static void draw_launcher(SDL_Window *win, std::string &status, bool busy, bool preview_busy, bool typing, bool &play) {
+    const float scale = launcher_scale(win);
+    const ImVec2 display = ImGui::GetIO().DisplaySize;
+    const float inset = (display.x / scale < 490 ? 12 : 24) * scale;
+    const float width = std::min(display.x, 1250 * scale);
+    const bool sidebar = width / scale >= 830;
+    const bool compact_height = display.y / scale < 400;
+    const bool has_popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
+    int binding;
+    bind_capture_active(&binding, nullptr, nullptr);
+    const bool shortcut = !typing && !has_popup && binding < 0;
+    const bool back = shortcut && back_pressed();
+    const int prior = g_tab;
+    if (shortcut && g_tab != TAB_SETTINGS && !(busy && g_tab == TAB_PLAY)) {
+        const int direction = ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || ImGui::IsKeyPressed(ImGuiKey_E, false) ? 1 :
+            ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || ImGui::IsKeyPressed(ImGuiKey_Q, false) ? -1 : 0;
+        if (direction) {
+            do g_tab = (g_tab + direction + N_TABS) % N_TABS; while (busy && g_tab == TAB_SETTINGS);
+        }
+    }
+    const auto release = release_state();
+    ImGui::SetNextWindowPos({(display.x - width) * .5f, 0});
+    ImGui::SetNextWindowSize({width, display.y});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {inset, 13 * scale});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0);
+    ImGui::Begin("##launcher", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                 ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PopStyleVar(2);
+    ImGui::PushFont(g_fonts.body);
+    const float brand_width = ImGui::CalcTextSize(desktop::product).x + 46 * scale;
+    if (compact_height && width < brand_width + 176 * scale) {
+        desktop::mark(ImGui::GetWindowDrawList(), ImGui::GetCursorScreenPos(), 29 * scale);
+        ImGui::Dummy({29 * scale, 29 * scale});
+        desktop::tooltip(desktop::product);
+    } else desktop::brand(29 * scale, g_fonts.medium);
+    const float tools_width = 143 * scale;
+    if (ImGui::GetItemRectMax().x + tools_width <= ImGui::GetWindowPos().x + width - inset) {
+        ImGui::SameLine(ImGui::GetWindowWidth() - inset - tools_width);
+    }
+    const auto language = [&](bool pt) {
+        const char *label = pt ? "PT" : "EN";
+        if (desktop::navigation(label, pt == g_pt, true, 43 * scale)) {
+            g_settings.ui_lang = pt ? UI_LANG_PT : UI_LANG_EN;
+            settings_save();
+            lang_update();
+        }
+    };
+    language(false);
+    ImGui::SameLine();
+    language(true);
+    ImGui::SameLine();
+    if (desktop::icon_button("##close", desktop::Icon::Close, TR("Exit application", "Fechar aplicativo"), !busy)) {
+        settings_save();
+        SDL_Event quit{};
+        quit.type = SDL_EVENT_QUIT;
+        SDL_PushEvent(&quit);
+    }
+    ImGui::Separator();
+
+    const char *labels[] = {TR("Play", "Jogar"), "Mods", "Saves", TR("Settings", "Configurações"), TR("About", "Sobre")};
+    const desktop::Icon icons[] = {desktop::Icon::Play, desktop::Icon::Mods, desktop::Icon::Save, desktop::Icon::Settings, desktop::Icon::Info};
+    if (sidebar) {
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {8 * scale, 9 * scale});
+        ImGui::BeginChild("##navigation", {180 * scale, 0}, ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NavFlattened);
+        ImGui::PopStyleVar();
+        for (int i = 0; i < N_TABS; i++) {
+            if (desktop::navigation(labels[i], i == g_tab, !busy || i != TAB_SETTINGS, ImGui::GetContentRegionAvail().x, &icons[i]))
+                g_tab = i;
+        }
+        ImGui::Spacing();
+        ImGui::Separator();
+        desktop::paragraph(LARECOMP_VERSION);
+        ImGui::EndChild();
+        ImGui::SameLine(0, inset);
+    } else if (compact_height) {
+        ImGui::SetNextItemWidth(std::min(245 * scale, ImGui::GetContentRegionAvail().x));
+        if (ImGui::BeginCombo("##sections", labels[g_tab])) {
+            for (int i = 0; i < N_TABS; ++i) {
+                ImGui::BeginDisabled(busy && i == TAB_SETTINGS);
+                if (ImGui::Selectable(labels[i], g_tab == i)) g_tab = i;
+                if (g_tab == i) ImGui::SetItemDefaultFocus();
+                ImGui::EndDisabled();
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::Separator();
+    } else {
+        float room = ImGui::GetContentRegionAvail().x;
+        for (int i = 0; i < N_TABS; i++) {
+            const float needed = ImGui::CalcTextSize(labels[i]).x + 23 * scale;
+            if (i > 0) desktop::flow(needed);
+            if (desktop::navigation(labels[i], i == g_tab, !busy || i != TAB_SETTINGS, std::min(room, needed)))
+                g_tab = i;
+        }
+        ImGui::Separator();
+    }
+
+    if (g_tab != prior) {
+        bind_capture_cancel();
+        settings_save();
+        if (g_tab == TAB_SETTINGS) { static bool opened; menu_tabs_focus(!opened); opened = true; }
+        if (g_tab == TAB_MODS) g_mods_changed = true;
+        if (g_tab == TAB_SAVES) g_save_scanned = false;
+        if (g_tab == TAB_PLAY) g_focus_play = true;
+    }
+    const float intro = desktop::page_entry(g_tab);
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, .66f + intro * .34f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {12 * scale, 13 * scale});
+    ImGui::PushID(g_tab);
+    float workspace = g_tab == TAB_SETTINGS ? 0 : std::min(850 * scale, ImGui::GetContentRegionAvail().x);
+    ImGui::BeginChild("##workspace", {workspace, 0}, ImGuiChildFlags_AlwaysUseWindowPadding,
+        ImGuiWindowFlags_NavFlattened | (g_tab == TAB_SETTINGS ? ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse : 0));
+    ImGui::PopStyleVar();
+    switch (g_tab) {
+    case TAB_PLAY:
+        play |= draw_play(win, status, busy, preview_busy, back, scale);
+        ImGui::Spacing();
+        draw_release(release, scale, busy);
+        break;
+    case TAB_MODS: draw_mods(win, scale); break;
+    case TAB_SAVES: draw_saves(win, scale); break;
+    case TAB_SETTINGS:
+        menu_tabs_draw(scale, g_fonts.body, g_fonts.title, false, prelaunch_tab, prior == g_tab);
+        break;
+    case TAB_ABOUT:
+        draw_about(scale);
+        ImGui::Spacing();
+        draw_release(release, scale, busy);
+        break;
+    }
+    if (back && g_tab != TAB_PLAY && (g_tab != TAB_SETTINGS || (!controls_ui_took_back() && !ui_text_busy()))) {
+        bind_capture_cancel();
+        settings_save();
+        g_tab = TAB_PLAY;
+        g_focus_play = true;
+    }
+    ImGui::EndChild();
+    ImGui::PopID();
+    ImGui::PopStyleVar();
+    ImGui::PopFont();
+    ImGui::End();
+    osk_draw(g_fonts.title, scale);
+}
+
+static bool launcher_navigation_held() {
+    for (const ImGuiKey key : {
+        ImGuiKey_UpArrow, ImGuiKey_DownArrow, ImGuiKey_LeftArrow, ImGuiKey_RightArrow,
+        ImGuiKey_GamepadDpadUp, ImGuiKey_GamepadDpadDown, ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadDpadRight,
+        ImGuiKey_GamepadLStickUp, ImGuiKey_GamepadLStickDown, ImGuiKey_GamepadLStickLeft, ImGuiKey_GamepadLStickRight,
+    }) if (ImGui::IsKeyDown(key)) return true;
+    return false;
 }
 
 extern "C" void launcher_run(const char *root) {
@@ -3313,6 +3679,7 @@ extern "C" void launcher_run(const char *root) {
     ui_window_init();
     SDL_Window *win = ui_window();
     g_launcher_win = win;
+    SDL_SetWindowMinimumSize(win, 320, 280);
     input_mouse_release(win);  // (back from the game: its mouse camera held the cursor)
 #ifdef __APPLE__
     CAMetalLayer *layer = (__bridge CAMetalLayer *)ui_metal_layer();
@@ -3327,55 +3694,7 @@ extern "C" void launcher_run(const char *root) {
     ImGuiIO &io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
     io.IniFilename = NULL;
-    // fonts belong to this context: back here via "Title screen" (in-place reboot) the previous run's are gone with
-    // its context, so load them again (a stale pointer here aborted in PushFont - user, 0.1 RC)
-    g_font_small = g_font_menu = g_font_title = NULL;
-    F_BODY = F_SMALL = F_LABEL = F_H2 = F_H1 = F_BTN = NULL;
-    // Baloo 2 SemiBold (OFL, shipped: third_party/fonts/Baloo2) - rounded, game-like; it runs small, hence the sizes
-    char baloo[1024];
-    std::string own = rt_resource("Baloo2-SemiBold.ttf", "third_party/fonts/Baloo2/Baloo2-SemiBold.ttf", baloo, sizeof baloo) ? baloo : "";
-    const char *fonts[] = {getenv("LARECOMP_LAUNCHER_FONT") ? getenv("LARECOMP_LAUNCHER_FONT") : "",  // (test)
-                           own.c_str(), "fonts/nintendo_udsgr_std_003.ttf", "/System/Library/Fonts/Avenir Next.ttc",
-                           "/System/Library/Fonts/Helvetica.ttc", "C:/Windows/Fonts/segoeui.ttf"};
-    // Latin-1 (Portuguese's accents) + ‹ › → ✓ ▸ — …
-    static const ImWchar ranges[] = {0x20, 0xFF, 0x2014, 0x2014, 0x2026, 0x2026, 0x2039, 0x203A, 0x2192, 0x2192,
-                                     0x2713, 0x2713, 0x25B8, 0x25B8, 0};
-    for (const char *p : fonts) {
-        if (g_font_menu || !*p || !file_exists(p)) continue;
-        bool b2 = p == own.c_str() || getenv("LARECOMP_LAUNCHER_FONT");
-        g_font_small = io.Fonts->AddFontFromFileTTF(p, 30 * (b2 ? 1.75f : 1), NULL, ranges);
-        g_font_menu = io.Fonts->AddFontFromFileTTF(p, 52 * (b2 ? 1.85f : 1), NULL, ranges);
-        // the start screen's own sizes, built at 1.5x the 720p layout (sharp up to about 1080p)
-        g_fb = b2 ? 1.5f : 1;
-        auto add = [&](float units) { return io.Fonts->AddFontFromFileTTF(p, units * g_fb * 1.5f, NULL, ranges); };
-        F_SMALL = add(13);
-        F_BODY = add(15);
-#ifdef _WIN32
-        // Keep the launcher typeface; supply missing Japanese glyphs from Windows.
-        if (F_BODY && file_exists("C:/Windows/Fonts/meiryo.ttc")) {
-            ImFontConfig jp;
-            jp.MergeMode = true;
-            jp.OversampleH = jp.OversampleV = 1;
-            io.Fonts->AddFontFromFileTTF("C:/Windows/Fonts/meiryo.ttc", 15 * g_fb * 1.5f,
-                                         &jp, io.Fonts->GetGlyphRangesJapanese());
-        }
-#endif
-        F_LABEL = add(17), F_H2 = add(26), F_BTN = add(28), F_H1 = add(56);
-    }
-    if (!g_font_menu) {
-        g_font_small = g_font_menu = io.Fonts->AddFontDefault();
-        F_BODY = F_SMALL = F_LABEL = F_H2 = F_H1 = F_BTN = g_font_small;
-    }
-    g_font_title = g_font_menu;
-    ImGuiStyle &st = ImGui::GetStyle();
-    st.Colors[ImGuiCol_Header] = ImVec4(0, 0, 0, 0);
-    st.Colors[ImGuiCol_HeaderHovered] = ImVec4(1, 1, 1, 0.08f);
-    st.Colors[ImGuiCol_HeaderActive] = ImVec4(1, 1, 1, 0.14f);
-    st.Colors[ImGuiCol_NavCursor] = ImVec4(0.95f, 0.71f, 0.27f, 1);
-    st.Colors[ImGuiCol_Button] = ImVec4(1, 1, 1, 0.07f);
-    st.Colors[ImGuiCol_ButtonHovered] = ImVec4(0.95f, 0.71f, 0.27f, 0.35f);
-    st.Colors[ImGuiCol_ButtonActive] = ImVec4(0.95f, 0.71f, 0.27f, 0.55f);
-    st.FrameRounding = st.WindowRounding = 10;
+    g_fonts = desktop::fonts(io.Fonts, getenv("LARECOMP_LAUNCHER_FONT"));
 #ifdef __APPLE__
     ImGui_ImplSDL3_InitForMetal(win);
     ImGui_ImplMetal_Init(dev);
@@ -3397,6 +3716,7 @@ extern "C" void launcher_run(const char *root) {
     // picks the language
     long shot_at = getenv("LARECOMP_LAUNCHER_SHOT") ? atol(getenv("LARECOMP_LAUNCHER_SHOT")) : 0, frame = 0;
     bool test_busy = false;
+    preview_overlay = false;
     if (shot_at) {
 #ifdef __APPLE__
         layer.framebufferOnly = NO;
@@ -3404,6 +3724,11 @@ extern "C" void launcher_run(const char *root) {
         const char *spec = getenv("LARECOMP_LAUNCHER_SHOT"), *pg = strchr(spec, ':');
         if (strstr(spec, ":pt")) g_settings.ui_lang = UI_LANG_PT, lang_update();
         if (strstr(spec, ":en")) g_settings.ui_lang = UI_LANG_EN, lang_update();
+        if (pg && !strncmp(pg + 1, "overlay", 7)) {
+            preview_overlay = true;
+            const char *tab = pg + 8;
+            if (*tab == ':' && isdigit((unsigned char)tab[1])) g_tab_request_ext = atoi(tab + 1);
+        }
         if (pg && !strncmp(pg + 1, "mods", 4)) g_tab = TAB_MODS;
         if (pg && !strncmp(pg + 1, "saves", 5)) g_tab = TAB_SAVES;
         if (pg && !strncmp(pg + 1, "about", 5)) g_tab = TAB_ABOUT;
@@ -3467,7 +3792,7 @@ extern "C" void launcher_run(const char *root) {
         status = check_game_files(g_root);
         rt_launcher_log("[launcher] delete %.1f GB: %s -> %s\n", gb, ok ? "ok" : "refused", status.c_str());
     }
-    static bool typed_before;
+    bool typed_before = false;
     while (!play) {
         menu_apply_window_requests(win);  // (the Video tab's Fullscreen)
         if (g_files_deleted) {  // (Settings > Prelaunch deleted them)
@@ -3536,7 +3861,7 @@ extern "C" void launcher_run(const char *root) {
             MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
             rp.colorAttachments[0].texture = drawable.texture;
             rp.colorAttachments[0].loadAction = MTLLoadActionClear;
-            rp.colorAttachments[0].clearColor = MTLClearColorMake(0.02, 0.04, 0.09, 1);
+            rp.colorAttachments[0].clearColor = MTLClearColorMake(0.071, 0.082, 0.078, 1);
             rp.colorAttachments[0].storeAction = MTLStoreActionStore;
             id<MTLCommandBuffer> cb = [queue commandBuffer];
             id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
@@ -3551,7 +3876,7 @@ extern "C" void launcher_run(const char *root) {
             bool on_time = next_frame > now && next_frame - now <= period;  // (else late, or the rate changed: start over)
             if (on_time) plat_sleep_until_ns(next_frame);
             next_frame = (on_time ? next_frame : now) + period;
-            static const float clear_col[4] = {0.02f, 0.04f, 0.09f, 1};
+            static const float clear_col[4] = {0.071f, 0.082f, 0.078f, 1};
             if (!vk_frame_begin(clear_col)) { SDL_Delay(16); continue; }
             ImGui_ImplVulkan_NewFrame();
 #endif
@@ -3560,881 +3885,13 @@ extern "C" void launcher_run(const char *root) {
             // controller presses launcher_pad_event fed in and turns gamepad navigation off: set it again while a
             // controller is connected
             if (SDL_HasGamepad()) io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
+            const float scale = launcher_scale(win);
+            desktop::style(scale);
+            io.FontGlobalScale = scale / desktop::font_raster;
             ImGui::NewFrame();
 
-            ImVec2 ds = io.DisplaySize;
-            float s = ds.y / 720.0f;
-            g_s = s, g_o = ImVec2(0, 0), W_ = ds.x / s, H_ = 720;
-            io.FontGlobalScale = s * 0.5f;  // (the in-game menu's tabs and the questions: fonts built for ~2x)
-            bool typing = typed_before || ui_text_busy();
-            bool popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
-
-            ImDrawList *bg = ImGui::GetBackgroundDrawList();
-            draw_art(bg, ImVec2(0, 0), ds);
-            if (g_tab == TAB_PLAY) {  // the left side darkened under the text, the city open on the right
-                float a = W_ * 0.42f, b = W_ * 0.72f;
-                bg->AddRectFilledMultiColor(P(0, 0), P(a, H_), IM_COL32(4, 10, 19, 235), IM_COL32(4, 10, 19, 150),
-                                            IM_COL32(4, 10, 19, 150), IM_COL32(4, 10, 19, 235));
-                bg->AddRectFilledMultiColor(P(a, 0), P(b, H_), IM_COL32(4, 10, 19, 150), IM_COL32(4, 10, 19, 0),
-                                            IM_COL32(4, 10, 19, 0), IM_COL32(4, 10, 19, 150));
-            } else {
-                bg->AddRectFilled(P(0, 0), P(W_, H_), IM_COL32(4, 10, 19, 150));
-            }
-
-            ImGui::SetNextWindowPos(ImVec2(0, 0));
-            ImGui::SetNextWindowSize(ds);
-            ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0, 0, 0, 0));
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-            ImGui::Begin("##launcher", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
-                                                 ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus |
-                                                 ImGuiWindowFlags_NoScrollWithMouse);
-            ImGui::PopStyleVar();
-            ImGui::SetScrollX(0), ImGui::SetScrollY(0);
-            ImDrawList *dl = ImGui::GetWindowDrawList();
-
-            // ---- top bar: logo, version, the pages, PT | EN
-            dl->AddRectFilled(P(0, 0), P(W_, 64), IM_COL32(4, 10, 19, 150));
-            dl->AddLine(P(0, 64), P(W_, 64), IM_COL32(255, 255, 255, 18), 1.2f * g_s);
-            logo(dl, 26, 17, 30);
-            float lx = 64 + text(dl, F_H2, 20, 64, 32 - text_size(F_H2, 20, "ZA RECOMP").y / 2, C_TEXT, "ZA RECOMP").x;
-            text(dl, F_SMALL, 13, lx + 8, 32 - text_size(F_SMALL, 13, "v").y / 2 + 1, C_MUTED, LARECOMP_VERSION);
-            const char *tab_names[N_TABS] = {TR("Play", "Jogar"), TR("Mods", "Mods"), TR("Saves", "Saves"),
-                                             TR("Settings", "Configurações"), TR("About", "Sobre")};
-            float tx = lx + 70;
-            int prev_tab = g_tab;
-            for (int i = 0; i < N_TABS; i++) {
-                float tw = text_size(F_LABEL, 15, tab_names[i]).x + 32;
-                bool cur = g_tab == i;
-                ImGui::SetCursorScreenPos(P(tx, 12));
-                ImGui::PushID(i);
-                bool en = !busy || i != TAB_SETTINGS;  // (settings stay put while the game is being set up)
-                ImGui::BeginDisabled(!en);
-                if (ui_invisible_button("##tab", S(tw, 40), ImGuiButtonFlags_EnableNav)) g_tab = i;
-                ImGui::EndDisabled();
-                bool hot = item_hot();
-                ImGui::PopID();
-                if (cur) {
-                    dl->AddRectFilled(P(tx, 12), P(tx + tw, 52), IM_COL32(242, 181, 68, 40), 10 * g_s);
-                    dl->AddRectFilled(P(tx + 10, 49), P(tx + tw - 10, 52), C_GOLD, 2 * g_s);
-                } else if (hot) dl->AddRectFilled(P(tx, 12), P(tx + tw, 52), IM_COL32(255, 255, 255, 18), 10 * g_s);
-                float th = text_size(F_LABEL, 15, tab_names[i]).y;
-                text(dl, F_LABEL, 15, tx + 16, 32 - th / 2, cur ? C_GOLD_HI : !en ? IM_COL32(159, 179, 194, 110) : C_SOFT,
-                     tab_names[i]);
-                tx += tw + 4;
-            }
-            {  // close (#258: in fullscreen, with a controller, there was no way out but F11 or Alt+F4). Like closing the
-               // window: the same quit event. Not while the game is being set up (busy), as the window's own close.
-                float cs = 30, cx = W_ - 24 - 92 - 12 - cs, cy = 17;
-                ImGui::SetCursorScreenPos(P(cx, cy));
-                ImGui::BeginDisabled(busy);
-                if (ui_invisible_button("##close", S(cs, cs), ImGuiButtonFlags_EnableNav)) {
-                    settings_save();
-                    SDL_Event q = {};
-                    q.type = SDL_EVENT_QUIT;
-                    SDL_PushEvent(&q);
-                }
-                ImGui::EndDisabled();
-                bool hot = item_hot() && !busy;
-                if (hot) {
-                    dl->AddCircleFilled(P(cx + cs / 2, cy + cs / 2), cs / 2 * g_s, IM_COL32(220, 70, 60, 200));
-                    ImGui::SetTooltip("%s", TR("Close ZA Recomp", "Fechar o ZA Recomp"));
-                } else dl->AddCircleFilled(P(cx + cs / 2, cy + cs / 2), cs / 2 * g_s, IM_COL32(255, 255, 255, 18));
-                float a = 6, mx = cx + cs / 2, my = cy + cs / 2;
-                ImU32 xc = busy ? IM_COL32(159, 179, 194, 110) : hot ? C_TEXT : C_SOFT;
-                dl->AddLine(P(mx - a, my - a), P(mx + a, my + a), xc, 2 * g_s);
-                dl->AddLine(P(mx - a, my + a), P(mx + a, my - a), xc, 2 * g_s);
-            }
-            {  // PT | EN
-                float sw = 92, sx = W_ - 24 - sw, sy = 17, sh = 30;
-                dl->AddRectFilled(P(sx, sy), P(sx + sw, sy + sh), IM_COL32(255, 255, 255, 18), sh / 2 * g_s);
-                for (int i = 0; i < 2; i++) {
-                    bool on = (i == 0) == g_pt;
-                    float bx = sx + 3 + i * (sw - 6) / 2, bw = (sw - 6) / 2;
-                    ImGui::SetCursorScreenPos(P(bx, sy + 3));
-                    ImGui::PushID(100 + i);
-                    if (ui_invisible_button("##lang", S(bw, sh - 6), ImGuiButtonFlags_EnableNav)) {
-                        g_settings.ui_lang = i == 0 ? UI_LANG_PT : UI_LANG_EN;
-                        settings_save();
-                        lang_update();
-                    }
-                    bool hot = item_hot();
-                    ImGui::PopID();
-                    if (on) dl->AddRectFilled(P(bx, sy + 3), P(bx + bw, sy + sh - 3), C_TEXT, (sh - 6) / 2 * g_s);
-                    else if (hot) dl->AddRectFilled(P(bx, sy + 3), P(bx + bw, sy + sh - 3), IM_COL32(255, 255, 255, 30), (sh - 6) / 2 * g_s);
-                    const char *l = i == 0 ? "PT" : "EN";
-                    ImVec2 ts = text_size(F_LABEL, 13, l);
-                    text(dl, F_LABEL, 13, bx + (bw - ts.x) / 2, sy + (sh - ts.y) / 2, on ? IM_COL32(8, 19, 31, 255) : C_SOFT, l);
-                }
-            }
-            // L / R (Q / E) change pages (not while typing, in a question, or setting a binding)
-            int cap_dev;
-            bind_capture_active(&cap_dev, NULL, NULL);
-            if (!typing && !popup && cap_dev < 0 && !(busy && g_tab == TAB_PLAY)) {
-                int step = ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || (g_tab != TAB_SETTINGS && ImGui::IsKeyPressed(ImGuiKey_E, false)) ? 1
-                         : ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || (g_tab != TAB_SETTINGS && ImGui::IsKeyPressed(ImGuiKey_Q, false)) ? -1 : 0;
-                if (g_tab == TAB_SETTINGS) step = 0;  // (L / R are the settings tabs' own there)
-                if (step) g_tab = (g_tab + step + N_TABS) % N_TABS;
-            }
-            if (g_tab != prev_tab) {
-                bind_capture_cancel();
-                settings_save();
-                if (g_tab == TAB_SETTINGS) { static bool opened; menu_tabs_focus(!opened); opened = true; }
-                if (g_tab == TAB_SAVES) g_save_scanned = false;
-                if (g_tab == TAB_MODS) g_mods_changed = true;
-                if (g_tab == TAB_PLAY) g_focus_play = true;
-            }
-            // B / Esc on a page goes back to Play
-            bool back_key = !typing && !popup && cap_dev < 0 &&
-                            (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false));
-
-            pthread_mutex_lock(&g_lock);
-            std::string src = g_src, job = g_job;
-            bool failed = g_job_failed;
-            pthread_mutex_unlock(&g_lock);
-            bool ready = status.empty();
-            Status bar = {C_GREEN, TR("All set · game files checked · game code built",
-                                      "Tudo pronto · arquivos verificados · código do jogo compilado")};
-
-            // ================= Play
-            if (g_tab == TAB_PLAY) {
-                float x = 72, w = fminf(640, W_ - 144);
-                if (busy) {
-                    // ---- setting up: the steps, the bar, PLAY greyed out until it's done
-                    float f = test_busy ? 0.62f : extract_progress();
-                    bool building = g_build_frac >= 0, icons = job.find("button icons") != std::string::npos;
-                    int step = icons ? 2 : building ? 1 : 0;
-                    bool mods = g_mods_only;  // (only a code mod's library: its own words, same steps)
-                    page_title(dl, x, 104, mods ? TR("A CODE MOD · ONLY ONCE", "UM MOD DE CÓDIGO · SÓ UMA VEZ")
-                                                : TR("FIRST TIME · ONLY ONCE", "PRIMEIRA VEZ · SÓ ACONTECE UMA VEZ"),
-                               mods ? TR("Getting the mod ready", "Preparando o mod") : TR("Getting the game ready", "Preparando o jogo"));
-                    text(dl, F_BODY, 16, x, 196, C_SOFT,
-                         mods ? TR("The code mod you turned on is compiled for your processor, once (about a minute "
-                                   "per mod). Turning it off and on again later doesn't compile it again.",
-                                   "O mod de código que você ativou é compilado para o seu processador, uma vez (cerca de "
-                                   "um minuto por mod). Desligar e ligar de novo depois não compila de novo.")
-                              : TR("Your game files are read and the game's code is compiled for "
-                                   "your processor. You can leave this window open and do "
-                                   "something else.", "Os seus arquivos do jogo são lidos e o "
-                                   "código do jogo é compilado para o seu processador. Pode "
-                                   "deixar esta janela aberta e fazer outra coisa."), w);
-                    float cy = 262, ch = 230;
-                    panel(dl, x, cy, w, ch);
-                    char pct[16];
-                    snprintf(pct, sizeof pct, "%d%%", (int)(f * 100));
-                    ImVec2 ps = text(dl, F_H2, 30, x + 24, cy + 16, C_GOLD_HI, pct);
-                    const char *now_t = step == 0 ? TR("Reading your game files", "Lendo os seus arquivos do jogo")
-                                      : step == 1 && mods ? TR("Compiling the mod's code", "Compilando o código do mod")
-                                      : step == 1 ? TR("Compiling the game's code", "Compilando o código do jogo")
-                                                  : TR("Drawing the button icons", "Desenhando os ícones dos botões");
-                    text(dl, F_BODY, 15, x + 34 + ps.x, cy + 16 + ps.y - text_size(F_BODY, 15, now_t).y - 4, C_SOFT, now_t);
-                    float by = cy + 24 + ps.y;
-                    dl->AddRectFilled(P(x + 24, by), P(x + w - 24, by + 12), IM_COL32(255, 255, 255, 22), 6 * g_s);
-                    if (f > 0) dl->AddRectFilledMultiColor(P(x + 24, by), P(x + 24 + (w - 48) * f, by + 12), C_TEAL, C_GOLD,
-                                                           C_GOLD, C_TEAL);
-                    const char *steps[3] = {TR("Read your game files", "Ler os seus arquivos do jogo"),
-                                            mods ? TR("Compile the mod's code", "Compilar o código do mod")
-                                                 : TR("Compile the game's code (the longest part)", "Compilar o código do jogo (a parte mais demorada)"),
-                                            TR("Draw the button icons", "Desenhar os ícones dos botões")};
-                    for (int i = 0; i < 3; i++) {
-                        float ly = by + 30 + i * 34;
-                        ImU32 c = i < step ? C_TEXT : i == step ? C_GOLD_HI : C_MUTED;
-                        if (i < step) icon(dl, IC_CHECK, x + 36, ly + 10, 20, C_GREEN);
-                        else if (i == step) {
-                            float t = (float)ImGui::GetTime() * 5;
-                            dl->AddCircle(P(x + 36, ly + 10), 8 * g_s, IM_COL32(255, 215, 122, 70), 24, 2 * g_s);
-                            dl->PathArcTo(P(x + 36, ly + 10), 8 * g_s, t, t + 1.8f, 12);
-                            dl->PathStroke(C_GOLD_HI, 0, 2.2f * g_s);
-                        } else dl->AddCircle(P(x + 36, ly + 10), 8 * g_s, C_MUTED, 24, 1.6f * g_s);
-                        text(dl, F_BODY, 15, x + 56, ly, c, steps[i]);
-                    }
-                    button("##play_wait", TR("PLAY", "JOGAR"), x, cy + ch + 26, 200, 60, BTN_PRIMARY, false, IC_PLAY, F_BTN, 24);
-                    if (!mods)
-                        text(dl, F_BODY, 14, x + 220, cy + ch + 46, C_MUTED,
-                             TR("After an update only what changed is compiled again.",
-                                "Depois de atualizações, só o que mudou é compilado de novo."));
-                    bar = {C_GOLD, TR("Setting up the game...", "Preparando o jogo...")};
-                } else if (!ready || g_changing_folder) {
-                    // ---- not set up (or choosing another dump): the folder with the dump + keys, then set up
-                    bool rebuild = !ready && src.empty() && check_copied_files(g_root).empty();  // (an update: new code)
-                    bool mod_code = rebuild && status == MOD_CODE_UNBUILT;  // (a code mod turned on: its code only)
-                    bool mod_restart = rebuild && status == MOD_PATCH_RESTART;  // (a patch set changed after playing)
-                    page_title(dl, x, 104, mod_code || mod_restart ? TR("A CODE MOD", "UM MOD DE CÓDIGO")
-                                           : rebuild ? TR("AFTER AN UPDATE", "DEPOIS DE UMA ATUALIZAÇÃO") : TR("SET UP", "CONFIGURAÇÃO"),
-                               mod_restart ? TR("ZA Recomp needs a restart", "O ZA Recomp precisa reiniciar")
-                               : mod_code ? TR("A mod's code needs compiling", "O código de um mod precisa ser compilado")
-                               : rebuild ? TR("The game code needs a rebuild", "O código do jogo precisa ser recompilado")
-                                         : TR("Let's set the game up", "Vamos preparar o jogo"));
-                    const char *what = mod_restart
-                        ? TR("You turned a mod's code patches on or off after playing. The game code is compiled again "
-                             "with them, and that needs a fresh start of ZA Recomp: restart, then compile.",
-                             "Você ativou ou desativou os patches de código de um mod depois de jogar. O código do jogo é "
-                             "compilado de novo com eles, e isso precisa que o ZA Recomp comece de novo: reinicie, e então "
-                             "compile.")
-                        : mod_code
-                        ? TR("You turned on a code mod on the Mods page. Its code is compiled for your processor once "
-                             "(about a minute per mod), then the game starts with it. To play without it, turn its Code "
-                             "switch off.",
-                             "Você ativou um mod de código na página Mods. O código dele é compilado para o seu processador "
-                             "uma vez (cerca de um minuto por mod), e o jogo começa com ele. Para jogar sem ele, desligue "
-                             "o botão Código dele.")
-                        : rebuild
-                        ? TR("This version of ZA Recomp builds the game's code a little differently. Your game files "
-                             "are already here: only the code is compiled again (a few minutes).",
-                             "Esta versão do ZA Recomp compila o código do jogo de um jeito um pouco diferente. Os seus "
-                             "arquivos do jogo já estão aqui: só o código é compilado de novo (alguns minutos).")
-                        : TR("Choose the folder with your own copy of Pokémon Legends Z-A, either way:\n"
-                             "· the game extracted (exefs and romfs folders, as an emulator or your Switch extracts them): "
-                             "no keys needed;\n"
-                             "· or your dump: the base game (.xci / .nsp with your prod.keys, or .nup without keys), optionally the update "
-                             "and the DLC (.nsp).\n"
-                             "You can also drop the folder on this window. The game isn't included with ZA Recomp.",
-                             "Escolha a pasta com a sua própria cópia de Pokémon Legends Z-A, de um destes jeitos:\n"
-                             "· o jogo extraído (pastas exefs e romfs, como um emulador ou o seu Switch extraem): sem "
-                             "precisar de keys;\n"
-                             "· ou o seu dump: o jogo base (.xci / .nsp com o seu prod.keys, ou .nup sem keys), se quiser a atualização e a "
-                             "DLC (.nsp).\n"
-                             "Também dá para arrastar a pasta para esta janela. O jogo não vem com o ZA Recomp.");
-                    float ty = 196 + text(dl, F_BODY, 16, x, 196, C_SOFT, what, w).y + 22;
-                    if (!rebuild) {
-                        panel(dl, x, ty, w, 64, C_PANEL);
-                        icon(dl, IC_FOLDER, x + 30, ty + 32, 22, src.empty() ? C_MUTED : C_TEAL);
-                        std::string shown = src.empty() ? TR("No folder chosen yet", "Nenhuma pasta escolhida ainda") : src;
-                        dl->PushClipRect(P(x + 50, ty), P(x + w - 150, ty + 64), true);
-                        text(dl, F_BODY, 15, x + 52, ty + 32 - text_size(F_BODY, 15, "A").y / 2, src.empty() ? C_MUTED : C_TEXT,
-                             shown.c_str());
-                        dl->PopClipRect();
-                        if (button("##pick", TR("Choose...", "Escolher..."), x + w - 138, ty + 12, 124, 40, BTN_SECONDARY))
-                            SDL_ShowOpenFolderDialog(picked, NULL, win, NULL, false);
-                        ty += 84;
-                    }
-                    bool can = rebuild || !src.empty();
-                    if (mod_restart) {
-                        if (button("##restart", TR("Restart now", "Reiniciar agora"), x, ty, 0, 54, BTN_PRIMARY, true, IC_PLAY,
-                                   F_LABEL, 17, true)) {
-#ifdef _WIN32
-                            if (plat_relaunch()) exit(0);
-#endif
-                            rt_paths_restart();
-                        }
-                    } else if (button("##setup", rebuild ? TR("Compile now", "Compilar agora") : TR("Set up the game", "Preparar o jogo"),
-                               x, ty, 0, 54, BTN_PRIMARY, can, IC_PLAY, F_LABEL, 17, true)) {
-                        pthread_mutex_lock(&g_lock);
-                        g_busy = true;
-                        pthread_mutex_unlock(&g_lock);
-                        pthread_t t;
-                        pthread_create(&t, NULL, extract_thread, NULL);
-                        pthread_detach(t);
-                    }
-                    if (g_changing_folder && ready) {
-                        if (button("##cancel_folder", TR("Cancel", "Cancelar"), x + 260, ty + 7, 0, 40, BTN_GHOST) || back_key)
-                            g_changing_folder = false, g_focus_play = true;
-                    }
-                    ty += 74;
-                    if (failed && g_fail) {  // what went wrong, and what to do
-                        const char *fh = build_under_wine(g_fail) ? wine_build_hint(g_pt) : fail_hint(g_fail, g_pt);
-                        std::string hint = g_fail_detail.empty() ? fh : g_fail_detail + "\n" + fh;
-                        float hh = text_size(F_BODY, 14, hint.c_str(), w - 48).y;
-                        panel(dl, x, ty, w, hh + 64, IM_COL32(40, 12, 10, 220), IM_COL32(255, 138, 112, 90));
-                        text(dl, F_LABEL, 16, x + 24, ty + 14, C_RED, fail_head(g_fail, g_pt));
-                        text(dl, F_BODY, 14, x + 24, ty + 42, C_SOFT, hint.c_str(), w - 48);
-                    }
-                    bar = failed && g_fail ? Status{C_RED, fail_head(g_fail, g_pt)}
-                        : Status{C_GOLD, mod_code ? TR("A mod's code needs compiling", "O código de um mod precisa ser compilado")
-                                         : rebuild ? TR("The game code needs a rebuild", "O código do jogo precisa ser recompilado")
-                                                   : TR("Set up the game files to play", "Prepare os arquivos do jogo para jogar")};
-                } else {
-                    // ---- ready
-                    page_title(dl, x, 104, "POKÉMON LEGENDS: Z-A", TR("Ready to play", "Pronto para jogar"));
-                    float ty = 196 + text(dl, F_BODY, 17, x, 196, C_SOFT, TR("Your game files are set up and the game's code "
-                                                                              "is compiled for this PC.", "Os seus arquivos do "
-                                                                              "jogo estão configurados e o código já foi "
-                                                                              "compilado para este PC."), w).y + 18;
-                    if (!g_save_scanned) saves_scan();
-                    float cx = x;
-                    DlcState dlc = mega_dimension_dlc(g_root);
-                    std::string ver = std::string(TR("Version ", "Versão ")) + game_version(g_root);
-                    if (dlc == DLC_NOT_OFFICIAL) {  // (#383: "+ DLC" while the game gets data that isn't the DLC's)
-                        cx += chip(dl, cx, ty, IC_NONE, ver + TR(" + DLC not official", " + DLC não oficial"), C_GOLD) + 8;
-                        bar = {C_GOLD, TR("The Mega Dimension DLC file isn't the official one: its mission won't start · "
-                                          "Change game folder and pick the official DLC .nsp",
-                                          "O arquivo do DLC Mega Dimension não é o oficial: a missão dele não começa · "
-                                          "Trocar pasta do jogo e escolha o .nsp oficial do DLC")};
-                    } else
-                        cx += chip(dl, cx, ty, IC_CHECK, ver + (is_dir(g_root + "/aoc") ? " + DLC" : "")) + 8;
-                    int on = mods_on_count();
-                    char mods_t[64];
-                    snprintf(mods_t, sizeof mods_t, on == 1 ? TR("1 mod on", "1 mod ativo") : TR("%d mods on", "%d mods ativos"), on);
-                    cx += chip(dl, cx, ty, IC_LAYERS, mods_t) + 8;
-                    if (g_save_time) chip(dl, cx, ty, IC_SAVE, std::string(TR("Save from ", "Save de ")) + fmt_time(g_save_time));
-                    ty += 34 + 34;
-                    bool pressed = button("##play", TR("PLAY", "JOGAR"), x, ty, 0, 68, BTN_PRIMARY, true, IC_PLAY, F_BTN, 26);
-                    if (g_focus_play) ImGui::SetKeyboardFocusHere(-1), g_focus_play = false;
-                    float pw = ImGui::GetItemRectSize().x / g_s;
-                    if (button("##chg", TR("Change game folder", "Trocar pasta do jogo"), x + pw + 14, ty + 8, 0, 52, BTN_SECONDARY,
-                               true, IC_FOLDER)) {
-                        g_changing_folder = true;
-                        pthread_mutex_lock(&g_lock);
-                        g_src.clear();
-                        pthread_mutex_unlock(&g_lock);
-                    }
-                    party_icons_kick();
-                    shader_code_kick();
-                    float party_y = ty + 68 + 34;
-                    {   // under PLAY: the profile in use (profiles_prompt, #371); on Windows the installed version,
-                        // and any released one installed like an update (versions_prompt)
-                        std::string pl = std::string(TR("Profile: ", "Perfil: ")) + rt_profile_label(rt_profile(), g_pt) +
-                                         "  ·  " + TR("Change", "Trocar");
-                        if (button("##profiles", pl.c_str(), x, ty + 68 + 12, 0, 34, BTN_SECONDARY, true, IC_PERSON) ||
-                            g_profiles_test)
-                            ImGui::OpenPopup("##profiles"), g_profiles_test = false;
-                        float bx = x + ImGui::GetItemRectSize().x / g_s + 10;
-                        profiles_prompt(g_s);
-#ifdef _WIN32
-                        std::string vl = std::string("ZA Recomp ") + tag_label(LARECOMP_VERSION, false) + "  ·  " +
-                                         TR("Change version", "Mudar de versão");
-                        if (button("##versions", vl.c_str(), bx, ty + 68 + 12, 0, 34, BTN_SECONDARY))
-                            ImGui::OpenPopup("##versions");
-                        versions_prompt(g_s);
-#else
-                        (void)bx;
-#endif
-                        party_y += 34 + 4;
-                    }
-                    party_panel(dl, x, party_y, w);
-                    if (g_play_pending) pressed = true, g_play_pending = false;
-                    // (the files checked again at PLAY: the status is from when the screen opened, and #332's library
-                    // was deleted - or damaged - meanwhile: "the game code hasn't been built" at boot. Not ready now:
-                    // back to the setup button, "Compile now")
-                    if (pressed && !(status = check_game_files(g_root)).empty()) {
-                        rt_launcher_log("[launcher] PLAY: the game files aren't ready any more (%s)\n", status.c_str());
-                        pressed = false;
-                    }
-                    // (a settings file from before the recommendation that already holds it: nothing to offer)
-                    if (g_settings.video_rec == VREC_ASK && g_video_rec.known && settings_video_matches_recommended())
-                        g_settings.video_rec = VREC_DONE, settings_save();
-                    bool offer_video = g_settings.video_rec == VREC_ASK && g_video_rec.known;
-                    // (no aspect ratio question: "Unlocked", the default, fills an ultrawide screen and F1 > Aspect ratio
-                    // changes it; LARECOMP_TIP_TEST=aspect still shows it)
-                    if (pressed) {  // first PLAY ever: this PC's video settings, how to reach our menu
-                        if (offer_video) ImGui::OpenPopup("##videorec");
-                        else if (!g_settings.menu_tip_seen) ImGui::OpenPopup("##menutip");
-                        else play = true;
-                    }
-                    {   // a bug report packed since the last look (runtime/bugrec.c): said once
-                        if (!g_bug_looked) {
-                            g_bug_looked = true;
-                            char z[300] = "";
-                            if (FILE *f = fopen("bug-reports/new.txt", "rb")) {
-                                if (!fgets(z, sizeof z, f)) z[0] = 0;
-                                fclose(f);
-                                remove("bug-reports/new.txt");
-                            }
-                            z[strcspn(z, "\r\n")] = 0;
-                            if (z[0]) g_bug_zip = z, ImGui::OpenPopup("##bugreport");
-                        }
-                        bugreport_prompt(s);
-                    }
-                    damaged_prompt(s);  // (the game files' check found damaged packs: launcher_verify_kick)
-                    program_prompt(s);  // (ZA Recomp's own files changed since the download: program_check_kick)
-                    if (g_tip_test) ImGui::OpenPopup(g_settings.aspect_asked ? "##menutip" : "##aspect"), g_tip_test = false;
-                    if (g_video_test && g_video_rec.known) ImGui::OpenPopup("##videorec"), g_video_test = false;
-                    if (video_prompt(s)) {
-                        if (!g_settings.menu_tip_seen) ImGui::OpenPopup("##menutip");
-                        else play = true;
-                    }
-                    if (aspect_prompt(s)) {
-                        if (g_settings.menu_tip_seen) play = true;
-                        else ImGui::OpenPopup("##menutip");
-                    }
-                    if (menu_tip(s)) play = true;
-                }
-            }
-
-            // ================= Mods
-            if (g_tab == TAB_MODS) {
-                float x = 56, w = W_ - 112, y = 88;
-                ImVec2 ts = text(dl, F_H1, 36, x, y, C_TEXT, TR("Mods", "Mods"));
-                char cnt[64];
-                snprintf(cnt, sizeof cnt, TR("%d of %d on", "%d de %d ativos"), mods_on_count(), (int)g_mods.size());
-                float cw = text_size(F_LABEL, 13, cnt).x + 24;
-                dl->AddRectFilled(P(x + ts.x + 14, y + ts.y / 2 - 13), P(x + ts.x + 14 + cw, y + ts.y / 2 + 13),
-                                  IM_COL32(63, 208, 201, 40), 13 * g_s);
-                text(dl, F_LABEL, 13, x + ts.x + 26, y + ts.y / 2 - text_size(F_LABEL, 13, cnt).y / 2, IM_COL32(127, 230, 224, 255), cnt);
-                if (button("##openmods", TR("Open mods folder", "Abrir pasta de mods"), x + w - 220, y + 6, 220, 44, BTN_SECONDARY,
-                           true, IC_FOLDER)) {
-                    mkdir("mods", 0755);
-                    reveal_folder("mods");
-                }
-                y += ts.y + 10;
-                y += text(dl, F_BODY, 15, x, y, C_SOFT, TR("Mods replace the game's files (a romfs folder): translations, "
-                                                          "textures, models. Code mods (exefs: subsdk programs, .pchtxt "
-                                                          "patches) run only once their Code switch is on. Where two mods "
-                                                          "replace the same file, the one higher up wins.",
-                                                          "Mods trocam arquivos do jogo (uma pasta romfs): tradução, texturas, "
-                                                          "modelos. Mods de código (exefs: programas subsdk, patches .pchtxt) "
-                                                          "só rodam com a chave Código ligada. Se dois mods trocam o mesmo "
-                                                          "arquivo, vale o que está mais acima."), w).y + 16;
-                float list_h = H_ - 48 - 24 - 112 - 16 - y;
-                ImGui::SetCursorScreenPos(P(x, y));
-                ImGui::BeginChild("##modlist", S(w, list_h), 0, ImGuiWindowFlags_NavFlattened);
-                ImDrawList *cl = ImGui::GetWindowDrawList();
-                int move_from = -1, move_to = -1, remove_at = -1, code_ask = -1;
-                bool changed = false;
-                if (g_mods.empty()) {
-                    ImVec2 o = ImGui::GetCursorScreenPos();
-                    cl->AddText(F_BODY, 15 * g_fb * g_s, ImVec2(o.x, o.y + 10 * g_s), C_MUTED,
-                                TR("No mods yet. Install one below, or drop a .zip / folder on this window.",
-                                   "Nenhum mod ainda. Instale um aqui embaixo, ou arraste um .zip / pasta para esta janela."));
-                }
-                for (int i = 0; i < (int)g_mods.size(); i++) {
-                    ModEntry &m = g_mods[i];
-                    ImVec2 o = ImGui::GetCursorScreenPos();
-                    float rw = w - 16, rh = 64;
-                    ImVec2 save_o = g_o;
-                    g_o = ImVec2(o.x - 0, o.y);  // (row-local coordinates for the helpers)
-                    cl->AddRectFilled(P(0, 0), P(rw, rh), m.on ? C_PANEL : IM_COL32(8, 19, 31, 170), 14 * g_s);
-                    cl->AddRect(P(0, 0), P(rw, rh), C_LINE, 14 * g_s, 0, 1.2f * g_s);
-                    cl->AddRectFilled(P(12, 10), P(56, 54), m.on ? IM_COL32(63, 208, 201, 36) : IM_COL32(255, 255, 255, 16), 10 * g_s);
-                    std::string ini = m.name.substr(0, 2);
-                    for (auto &c : ini) c = (char)toupper((unsigned char)c);
-                    ImVec2 is = text_size(F_H2, 16, ini.c_str());
-                    text(cl, F_H2, 16, 34 - is.x / 2, 32 - is.y / 2, m.on ? IM_COL32(127, 230, 224, 255) : C_MUTED, ini.c_str());
-                    text(cl, F_LABEL, 17, 70, 10, m.on ? C_TEXT : C_SOFT, m.name.c_str());
-                    char sub[160];
-                    snprintf(sub, sizeof sub, TR("%d files · mods/%s%s%s", "%d arquivos · mods/%s%s%s"), m.files, m.name.c_str(),
-                             !m.code ? "" : m.code_on ? TR(" · its code runs", " · o código dele roda") : TR(" · code off", " · código desligado"),
-                             m.on ? "" : TR(" · off", " · desligado"));
-                    text(cl, F_BODY, 13, 70, 36, C_MUTED, sub);
-                    ImGui::PushID(i);
-                    float bx = rw - 16 - 54 - 3 * 44;
-                    if (m.code) {  // (its code: off until turned on here, after the warning below)
-                        text(cl, F_BODY, 13, bx - 128, 26, m.code_on ? C_TEXT : C_MUTED, TR("Code", "Código"));
-                        bool want = m.code_on;
-                        if (toggle("##code", &want, bx - 76, 17)) {
-                            if (want) code_ask = i;
-                            else m.code_on = false, changed = true;
-                        }
-                    }
-                    if (toggle("##on", &m.on, bx, 17)) changed = true;
-                    if (button("##up", "", bx + 66, 14, 36, 36, BTN_GHOST, i > 0, IC_CHEV_UP)) move_from = i, move_to = i - 1;
-                    if (button("##dn", "", bx + 106, 14, 36, 36, BTN_GHOST, i + 1 < (int)g_mods.size(), IC_CHEV_DOWN))
-                        move_from = i, move_to = i + 1;
-                    if (button("##rm", "", bx + 146, 14, 36, 36, BTN_GHOST, true, IC_TRASH)) remove_at = i;
-                    ImGui::PopID();
-                    g_o = save_o;
-                    ImGui::SetCursorScreenPos(ImVec2(o.x, o.y + (rh + 10) * g_s));
-                    ImGui::Dummy(ImVec2(1, 0));
-                }
-                ImGui::EndChild();
-                if (move_from >= 0) std::swap(g_mods[move_from], g_mods[move_to]), changed = true;
-                static std::string confirm_name, code_name;
-                if (remove_at >= 0) confirm_name = g_mods[remove_at].name, ImGui::OpenPopup("##rmmod");
-                if (code_ask >= 0) code_name = g_mods[code_ask].name, ImGui::OpenPopup("##codemod");
-                if (begin_question("##codemod", s)) {
-                    ImGui::PushTextWrapPos(0);
-                    ImGui::Text(TR("Run the code of \"%s\"?", "Rodar o código de \"%s\"?"), code_name.c_str());
-                    ImGui::TextDisabled("%s", TR("This mod changes the game's code. Its code runs on your PC with the same rights as the "
-                                                 "game, like any program you download: only turn it on for mods from people you trust. "
-                                                 "A code mod is made for some versions of the game; on another it can crash the game.",
-                                                 "Esse mod muda o código do jogo. O código dele roda no seu PC com os mesmos direitos do "
-                                                 "jogo, como qualquer programa que você baixa: só ligue para mods de quem você confia. "
-                                                 "Um mod de código é feito para algumas versões do jogo; em outra ele pode travar o jogo."));
-                    ImGui::PopTextWrapPos();
-                    ImGui::Dummy(ImVec2(0, 10 * s));
-                    if (ImGui::Button(TR("Turn its code on", "Ligar o código"), ImVec2(220 * s, 44 * s))) {
-                        for (auto &m : g_mods)
-                            if (m.name == code_name) m.code_on = true;
-                        rt_launcher_log("[launcher] mod code on: %s\n", code_name.c_str());
-                        changed = true;
-                        ImGui::CloseCurrentPopup();
-                    }
-                    ImGui::SameLine();
-                    ImGui::SetItemDefaultFocus();
-                    if (ImGui::Button(TR("Cancel", "Cancelar"), ImVec2(220 * s, 44 * s)) ||
-                        ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
-                        ImGui::CloseCurrentPopup();
-                    ImGui::EndPopup();
-                }
-                if (begin_question("##rmmod", s)) {
-                    ImGui::PushTextWrapPos(0);
-                    ImGui::Text(TR("Delete the mod \"%s\"?", "Apagar o mod \"%s\"?"), confirm_name.c_str());
-                    ImGui::TextDisabled("%s", TR("Its folder in mods/ is deleted. To keep it, just switch it off.",
-                                                 "A pasta dele em mods/ é apagada. Para guardar, é só desligar."));
-                    ImGui::PopTextWrapPos();
-                    ImGui::Dummy(ImVec2(0, 10 * s));
-                    if (ImGui::Button(TR("Delete", "Apagar"), ImVec2(220 * s, 44 * s))) {
-                        plat_remove_tree(("mods/" + confirm_name).c_str());
-                        rt_launcher_log("[launcher] mod deleted: %s\n", confirm_name.c_str());
-                        g_mods_changed = true;
-                        ImGui::CloseCurrentPopup();
-                    }
-                    ImGui::SameLine();
-                    ImGui::SetItemDefaultFocus();
-                    if (ImGui::Button(TR("Cancel", "Cancelar"), ImVec2(220 * s, 44 * s)) ||
-                        ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
-                        ImGui::CloseCurrentPopup();
-                    ImGui::EndPopup();
-                }
-                if (changed) mods_store();
-                // install: a big drop zone (also a button: the file picker)
-                float zy = H_ - 48 - 24 - 112;
-                bool mbusy = g_mod_busy;
-                static const SDL_DialogFileFilter mod_f[] = {{"Mods (.zip, .rar, .7z)", "zip;rar;7z"}};
-                if (button("##install", "", x, zy, w - 236, 112, BTN_GHOST, !mbusy))
-                    SDL_ShowOpenFileDialog(picked_mod, NULL, win, mod_f, 1, NULL, false);
-                ImVec2 a = P(x, zy), b = P(x + w - 236, zy + 112);
-                {  // the dashed border
-                    float seg = 14 * g_s, gap = 8 * g_s;
-                    for (float px = a.x; px < b.x; px += seg + gap) {
-                        dl->AddLine(ImVec2(px, a.y), ImVec2(fminf(px + seg, b.x), a.y), IM_COL32(242, 181, 68, 130), 2 * g_s);
-                        dl->AddLine(ImVec2(px, b.y), ImVec2(fminf(px + seg, b.x), b.y), IM_COL32(242, 181, 68, 130), 2 * g_s);
-                    }
-                    for (float py = a.y; py < b.y; py += seg + gap) {
-                        dl->AddLine(ImVec2(a.x, py), ImVec2(a.x, fminf(py + seg, b.y)), IM_COL32(242, 181, 68, 130), 2 * g_s);
-                        dl->AddLine(ImVec2(b.x, py), ImVec2(b.x, fminf(py + seg, b.y)), IM_COL32(242, 181, 68, 130), 2 * g_s);
-                    }
-                }
-                icon(dl, IC_UP_ARROW, x + 46, zy + 56, 30, C_GOLD);
-                text(dl, F_LABEL, 18, x + 78, zy + 26, C_TEXT, mbusy ? TR("Installing...", "Instalando...") : TR("Install a mod", "Instalar um mod"));
-                text(dl, F_BODY, 14, x + 78, zy + 56, C_SOFT, TR("Drop a .zip, .rar, .7z or a folder here, or click to choose a file",
-                                                                 "Arraste um .zip, .rar, .7z ou uma pasta para cá, ou clique para escolher"),
-                     w - 236 - 100);
-                if (button("##installdir", TR("Install a folder...", "Instalar pasta..."), x + w - 220, zy + 34, 220, 44,
-                           BTN_SECONDARY, !mbusy, IC_FOLDER))
-                    SDL_ShowOpenFolderDialog(picked_mod, NULL, win, NULL, false);
-                pthread_mutex_lock(&g_mod_lock);
-                std::string mm = g_mod_msg;
-                bool mf = g_mod_failed;
-                pthread_mutex_unlock(&g_mod_lock);
-                bar = mbusy ? Status{C_GOLD, TR("Installing a mod...", "Instalando um mod...")}
-                    : !mm.empty() ? Status{mf ? C_RED : C_GREEN, mm}
-                    : Status{C_TEAL, TR("Changes apply from the next game start", "As mudanças valem a partir do próximo início do jogo")};
-                if (back_key) g_tab = TAB_PLAY, g_focus_play = true;
-            }
-
-            // ================= Saves
-            if (g_tab == TAB_SAVES) {
-                import_save();  // (a folder picked or dropped: runs here, on the UI thread)
-                save_export();
-                static std::string last_msg;
-                if (g_save_msg != last_msg) last_msg = g_save_msg, g_save_scanned = false;
-                if (!g_save_scanned) saves_scan();
-                float x = 56, gap = 20, cw = (W_ - 112 - gap) / 2, y = 88, h = H_ - 48 - 24 - y;
-                panel(dl, x, y, cw, h);
-                float ly = y + 22;
-                ly += text(dl, F_H1, 32, x + 26, ly, C_TEXT, TR("Saves", "Saves")).y + 10;
-                panel(dl, x + 26, ly, cw - 52, 96, IM_COL32(63, 208, 201, 26), IM_COL32(63, 208, 201, 90), 14);
-                text(dl, F_SMALL, 12, x + 44, ly + 14, C_TEAL,
-                     (std::string(TR("CURRENT SAVE  ·  PROFILE ", "SAVE ATUAL  ·  PERFIL ")) +
-                      rt_profile_label(rt_profile(), g_pt)).c_str());
-                std::string cur = g_save_time ? std::string(TR("Saved ", "Salvo em ")) + fmt_time(g_save_time)
-                                              : TR("No save yet", "Nenhum save ainda");
-                text(dl, F_H2, 20, x + 44, ly + 32, C_TEXT, cur.c_str());
-                if (g_save_time) text(dl, F_BODY, 13, x + 44, ly + 66, C_SOFT, (fmt_size(g_save_bytes) + " · " + save0()).c_str());
-                ly += 112;
-                float bx = x + 26;
-                if (button("##import", TR("Import save...", "Importar save..."), bx, ly, 0, 46, BTN_PRIMARY, true, IC_UP_ARROW,
-                           F_LABEL, 15, false))
-                    SDL_ShowOpenFolderDialog(picked_save, NULL, win, NULL, false);
-                bx += ImGui::GetItemRectSize().x / g_s + 10;
-                static const SDL_DialogFileFilter zip_f[] = {{"Zip", "zip"}};
-                if (button("##export", TR("Export (.zip)", "Exportar (.zip)"), bx, ly, 0, 46, BTN_SECONDARY, g_save_time != 0,
-                           IC_DOWN_ARROW)) {
-                    static std::string zip_name;  // (the dialog keeps the pointer: the profile's name in it)
-                    zip_name = rt_profile()[0] ? std::string("ZA Recomp save - ") + rt_profile() + ".zip" : "ZA Recomp save.zip";
-                    SDL_ShowSaveFileDialog(picked_export, NULL, win, zip_f, 1, zip_name.c_str());
-                }
-                bx += ImGui::GetItemRectSize().x / g_s + 10;
-                if (button("##opensave", TR("Open folder", "Abrir pasta"), bx, ly, 0, 46, BTN_SECONDARY, true, IC_FOLDER)) {
-                    save_root_make();
-                    reveal_folder(save_root());
-                }
-                ly += 64;
-                const char *from = TR("Where from: a JKSV backup (modded Switch: JKSV/Pokémon Legends Z-A/...), a save from "
-                                      "an emulator or from another copy of ZA Recomp. Choose the folder holding the file "
-                                      "\"main\", or drop it (or a .zip) on this window. Your current save becomes a backup "
-                                      "first, so nothing is lost. The save must be from the same game version or older.",
-                                      "De onde: um backup do JKSV (Switch desbloqueado: JKSV/Pokémon Legends Z-A/...), um "
-                                      "save de emulador ou de outra cópia do ZA Recomp. Escolha a pasta com o arquivo "
-                                      "\"main\", ou arraste ela (ou um .zip) para esta janela. O save atual vira um backup "
-                                      "antes, então nada se perde. O save precisa ser da mesma versão do jogo ou mais antiga.");
-                float fh = text_size(F_BODY, 14, from, cw - 92).y;
-                panel(dl, x + 26, ly, cw - 52, fh + 32, IM_COL32(255, 255, 255, 10), IM_COL32(255, 255, 255, 40), 14);
-                text(dl, F_BODY, 14, x + 46, ly + 16, C_SOFT, from, cw - 92);
-                ly += fh + 48;
-                if (!g_save_msg.empty())
-                    text(dl, F_BODY, 14, x + 26, ly, g_save_failed ? C_RED : C_GREEN, g_save_msg.c_str(), cw - 52);
-
-                float rx = x + cw + gap;
-                panel(dl, rx, y, cw, h);
-                ImVec2 bt = text(dl, F_H2, 24, rx + 26, y + 22, C_TEXT, TR("Backups", "Backups"));
-                text(dl, F_BODY, 13, rx + 36 + bt.x, y + 22 + bt.y - text_size(F_BODY, 13, "A").y - 4, C_MUTED,
-                     TR("made on their own before an import or a restore", "feitos sozinhos antes de importar ou restaurar"));
-                ImGui::SetCursorScreenPos(P(rx + 20, y + 30 + bt.y));
-                ImGui::BeginChild("##backups", S(cw - 40, h - 46 - bt.y - 34), 0, ImGuiWindowFlags_NavFlattened);
-                ImDrawList *cl = ImGui::GetWindowDrawList();
-                static std::string confirm_dir;
-                if (g_backups.empty()) {
-                    ImVec2 o = ImGui::GetCursorScreenPos();
-                    cl->AddText(F_BODY, 14 * g_fb * g_s, ImVec2(o.x + 6 * g_s, o.y + 8 * g_s), C_MUTED,
-                                TR("No backups yet.", "Nenhum backup ainda."));
-                }
-                for (size_t i = 0; i < g_backups.size(); i++) {
-                    ImVec2 o = ImGui::GetCursorScreenPos();
-                    ImVec2 save_o = g_o;
-                    g_o = o;
-                    float rw = cw - 56, rh = 58;
-                    cl->AddRectFilled(P(0, 0), P(rw, rh), IM_COL32(255, 255, 255, 13), 12 * g_s);
-                    icon(cl, IC_RESTORE, 26, 29, 20, C_MUTED);
-                    text(cl, F_LABEL, 15, 50, 9, C_TEXT, fmt_time(g_backups[i].when).c_str());
-                    text(cl, F_BODY, 12, 50, 32, C_MUTED, g_backups[i].dir.c_str());
-                    ImGui::PushID((int)i);
-                    if (button("##restore", TR("Restore", "Restaurar"), rw - 128, 11, 116, 36, BTN_SECONDARY))
-                        confirm_dir = g_backups[i].dir, ImGui::OpenPopup("##restore_q");
-                    if (begin_question("##restore_q", s)) {
-                        ImGui::PushTextWrapPos(0);
-                        ImGui::TextUnformatted(TR("Restore this backup?", "Restaurar este backup?"));
-                        ImGui::TextDisabled("%s", TR("The save you have now becomes a backup too.",
-                                                     "O save que você tem agora também vira um backup."));
-                        ImGui::PopTextWrapPos();
-                        ImGui::Dummy(ImVec2(0, 10 * s));
-                        if (ImGui::Button(TR("Restore", "Restaurar"), ImVec2(220 * s, 44 * s))) {
-                            save_restore(confirm_dir);
-                            ImGui::CloseCurrentPopup();
-                        }
-                        ImGui::SameLine();
-                        ImGui::SetItemDefaultFocus();
-                        if (ImGui::Button(TR("Cancel", "Cancelar"), ImVec2(220 * s, 44 * s)) ||
-                            ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
-                            ImGui::CloseCurrentPopup();
-                        ImGui::EndPopup();
-                    }
-                    ImGui::PopID();
-                    g_o = save_o;
-                    ImGui::SetCursorScreenPos(ImVec2(o.x, o.y + (rh + 8) * g_s));
-                    ImGui::Dummy(ImVec2(1, 0));
-                }
-                ImGui::EndChild();
-                if (rt_profile()[0]) {  // (another profile's: under profiles/, #371)
-                    static std::string where;
-                    where = std::string(TR("This profile's saves live in ", "Os saves deste perfil ficam em ")) + save_root();
-                    bar = {C_TEAL, where.c_str()};
-                } else
-                    bar = {C_TEAL, TR("Saves live in the save folder next to ZA Recomp", "Os saves ficam na pasta save, ao lado do ZA Recomp")};
-                if (back_key) g_tab = TAB_PLAY, g_focus_play = true;
-            }
-
-            // ================= Settings: the in-game menu's tabs (runtime/ui/menu.mm), in a panel
-            if (g_tab == TAB_SETTINGS) {
-                float sc = ds.y / 1080.0f;
-                ImGui::SetCursorScreenPos(P(40, 80));
-                ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.03f, 0.07f, 0.12f, 0.94f));
-                ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 18 * g_s);
-                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(28 * sc, 22 * sc));
-                ImGui::BeginChild("##settings", S(W_ - 80, H_ - 80 - 64), ImGuiChildFlags_AlwaysUseWindowPadding,
-                                  ImGuiWindowFlags_NavFlattened);
-                ImGui::PopStyleVar(2);
-                ImGui::PopStyleColor();
-                ImGui::PushFont(g_font_small);
-                menu_tabs_draw(sc, g_font_small, g_font_menu, false, prelaunch_tab);
-                ImGui::PopFont();
-                ImGui::EndChild();
-                bar = {C_TEAL, TR("Settings are saved as you change them · in game: F1", "As configurações são salvas na hora · no jogo: F1")};
-                if (back_key && !controls_ui_took_back() && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) {
-                    bind_capture_cancel();
-                    settings_save();
-                    g_tab = TAB_PLAY, g_focus_play = true;
-                }
-            }
-
-            // ================= About
-            if (g_tab == TAB_ABOUT) {
-                float x = 72, w = fminf(760, W_ - 144), y = 100;
-                y += text(dl, F_H1, 40, x, y, C_TEXT, "ZA Recomp").y + 4;
-                y += text(dl, F_LABEL, 16, x, y, C_GOLD_HI,
-                          (std::string(TR("Version ", "Versão ")) + tag_label(LARECOMP_VERSION, false)).c_str()).y + 18;
-                const char *about = TR("A native PC version of Pokémon Legends: Z-A made by static recompilation: the game's code is "
-                                       "turned into native code for your PC, and the Switch's system and graphics are "
-                                       "rebuilt around it. Built on LAS Recomp by Peiikai and its contributors, with "
-                                       "Ryujinx as a reference.\n\nNo part of the game is included: you bring your own "
-                                       "dump and keys. Pokémon and Nintendo Switch are trademarks of their owners; this "
-                                       "project isn't affiliated with them.",
-                                       "Uma versão nativa para PC de Pokémon Legends: Z-A feita por recompilação estática: o código "
-                                       "do jogo vira código nativo para o seu PC, e o sistema e os gráficos do Switch são "
-                                       "refeitos em volta dele. Feito sobre o LAS Recomp, do Peiikai e colaboradores, com "
-                                       "o Ryujinx como referência.\n\nNenhuma parte do jogo vem junto: você usa o seu "
-                                       "próprio dump e as suas chaves. Pokémon e Nintendo Switch são marcas dos seus donos; "
-                                       "este projeto não tem ligação com eles.");
-                y += text(dl, F_BODY, 16, x, y, C_SOFT, about, w).y + 26;
-                if (button("##gh", TR("Project page (GitHub)", "Página do projeto (GitHub)"), x, y, 0, 48, BTN_SECONDARY))
-                    SDL_OpenURL("https://github.com/Hexveil404/PokeZ-ARecomp");
-                float bx2 = x + ImGui::GetItemRectSize().x / g_s + 12;
-                if (button("##issues", TR("Report a problem", "Relatar um problema"), bx2, y, 0, 48, BTN_SECONDARY))
-                    SDL_OpenURL("https://github.com/Hexveil404/PokeZ-ARecomp/issues");
-                bx2 += ImGui::GetItemRectSize().x / g_s + 12;
-                if (button("##logs", TR("Open the logs folder", "Abrir a pasta de logs"), bx2, y, 0, 48, BTN_SECONDARY, true, IC_FOLDER))
-                    reveal_folder("logs");
-                bar = {C_TEAL, TR("Thank you for playing!", "Obrigado por jogar!")};
-                if (back_key) g_tab = TAB_PLAY, g_focus_play = true;
-            }
-
-            // ---- bottom bar: status, and a newer release when the update check found one
-            dl = ImGui::GetWindowDrawList();
-            dl->AddRectFilled(P(0, H_ - 48), P(W_, H_), IM_COL32(4, 10, 19, 185));
-            dl->AddLine(P(0, H_ - 48), P(W_, H_ - 48), IM_COL32(255, 255, 255, 18), 1.2f * g_s);
-            dl->AddCircleFilled(P(32, H_ - 24), 4.5f * g_s, bar.dot);
-            text(dl, F_BODY, 14, 46, H_ - 24 - text_size(F_BODY, 14, "A").y / 2, C_SOFT, bar.text.c_str());
-            {
-                pthread_mutex_lock(&g_update_lock);
-                std::string upd = g_update_tag, upd_url = g_update_url, upd_err = g_upd_error;
-                long long upd_size = g_update_size;
-                pthread_mutex_unlock(&g_update_lock);
-                int ust = g_upd_state.load();
-#ifdef _WIN32
-                if (ust == UPD_DONE) {  // the new program, same command line; this one ends
-                    rt_launcher_log("[update] starting the new version\n");
-                    if (plat_relaunch()) exit(0);
-                    rt_paths_restart();  // (could not start it detached: the old way, waited for)
-                }
-                static bool auto_upd = getenv("LARECOMP_UPDATE_AUTO") != NULL;  // (test) no click
-                if (!upd.empty() && !upd_url.empty() && ust == UPD_IDLE && (auto_upd || g_update_go)) {
-                    g_update_go = false;
-                    g_upd_state = UPD_DOWNLOAD;
-                    pthread_t t;
-                    if (pthread_create(&t, NULL, upd_thread, NULL) == 0) pthread_detach(t);
-                    else g_upd_state = UPD_IDLE;
-                    ust = g_upd_state.load();
-                }
-#else
-                (void)upd_url, (void)upd_size;
-#endif
-                if (ust != UPD_IDLE && ust != UPD_DONE) {  // (updating: its progress instead of the link)
-                    std::string msg;
-                    float frac = -1;  // the bar: done part, or -1 (unknown: a moving segment)
-                    if (ust == UPD_DOWNLOAD) {
-                        long long got = 0;
-                        if (FILE *f = fopen(g_upd_zip.c_str(), "rb")) { fseek(f, 0, SEEK_END); got = ftell(f); fclose(f); }
-                        int pc = upd_size > 0 ? (int)(got * 100 / upd_size) : -1;
-                        if (pc >= 0) frac = (pc > 100 ? 100 : pc) / 100.0f;
-                        msg = std::string(TR("Downloading ", "Baixando a versão ")) + tag_label(upd, false) +
-                              (pc >= 0 ? " — " + std::to_string(pc > 100 ? 100 : pc) + "%" : std::string("…"));
-                    } else if (ust == UPD_UNPACK) msg = TR("Unpacking the update…", "Descompactando a atualização…");
-                    else if (ust == UPD_INSTALL) msg = TR("Installing the update…", "Instalando a atualização…");
-                    else msg = std::string(TR("Update failed (", "A atualização falhou (")) + upd_err +
-                               TR(") — download it from the releases page", ") — baixe pela página de versões");
-                    ImVec2 ms = text_size(F_LABEL, 14, msg.c_str());
-                    float mx = W_ - 28 - ms.x, my = H_ - 24 - ms.y / 2;
-                    if (ust != UPD_FAILED) {
-                        float bw = 180, bx0 = mx - 16 - bw, by0 = H_ - 24 - 3;
-                        dl->AddRectFilled(P(bx0, by0), P(bx0 + bw, by0 + 6), IM_COL32(255, 255, 255, 30), 3 * g_s);
-                        if (frac >= 0) dl->AddRectFilled(P(bx0, by0), P(bx0 + bw * frac, by0 + 6), C_TEAL, 3 * g_s);
-                        else {
-                            float t = (float)fmod(SDL_GetTicks() / 1000.0, 1.4) / 1.4f, seg = bw * 0.3f, a = bx0 + (bw + seg) * t - seg;
-                            float lo = a < bx0 ? bx0 : a, hi = a + seg > bx0 + bw ? bx0 + bw : a + seg;
-                            if (hi > lo) dl->AddRectFilled(P(lo, by0), P(hi, by0 + 6), C_TEAL, 3 * g_s);
-                        }
-                    }
-                    if (ust == UPD_FAILED) {
-                        ImGui::SetCursorScreenPos(P(mx, my));
-                        if (ui_invisible_button("##updfail", S(ms.x, ms.y), ImGuiButtonFlags_EnableNav)) SDL_OpenURL((RELEASE_PAGE + upd).c_str());
-                        if (item_hot()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                    }
-                    text(dl, F_LABEL, 14, mx, my, ust == UPD_FAILED ? C_GOLD : C_SOFT, msg.c_str());
-                    upd.clear();  // (no link meanwhile)
-                }
-                pthread_mutex_lock(&g_update_lock);
-                std::string updated = g_updated_tag;
-                pthread_mutex_unlock(&g_update_lock);
-                if (!updated.empty() && upd.empty() && ust == UPD_IDLE) {  // (just updated: said for this run)
-                    std::string m = std::string(TR("Updated to version ", "Atualizado para a versão ")) + tag_label(updated, false);
-                    ImVec2 ms = text_size(F_LABEL, 14, m.c_str());
-                    float mx = W_ - 28 - ms.x, my = H_ - 24 - ms.y / 2;
-                    dl->AddCircleFilled(P(mx - 12, H_ - 24), 4.5f * g_s, C_TEAL);
-                    text(dl, F_LABEL, 14, mx, my, C_TEAL, m.c_str());
-                }
-                if (!upd.empty()) {
-                    std::string link = std::string(TR("New version ", "Nova versão ")) + tag_label(upd, false) +
-                                       (g_update_rebuild == 1 ? TR(" available (the game is compiled again) — see what's new",
-                                                                   " disponível (o jogo é compilado de novo) — ver novidades")
-                                                              : TR(" available — see what's new", " disponível — ver novidades"));
-                    ImVec2 ls = text_size(F_LABEL, 14, link.c_str());
-                    float lx2 = W_ - 28 - ls.x, ly2 = H_ - 24 - ls.y / 2;
-                    ImGui::SetCursorScreenPos(P(lx2, ly2));
-                    bool click = ui_invisible_button("##update", S(ls.x, ls.y), ImGuiButtonFlags_EnableNav);
-                    bool hover = item_hot();
-                    text(dl, F_LABEL, 14, lx2, ly2, hover ? C_GOLD_HI : C_GOLD, link.c_str());
-                    if (hover) {
-                        dl->AddLine(P(lx2, ly2 + ls.y), P(lx2 + ls.x, ly2 + ls.y), C_GOLD_HI, 1.2f * g_s);
-                        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                    }
-                    if (click) SDL_OpenURL((RELEASE_PAGE + upd).c_str());
-#ifdef _WIN32
-                    if (!upd_url.empty() && !busy) {  // "Update now" before it (not while the game code builds)
-                        const char *bl = TR("Update now", "Atualizar agora");
-                        ImVec2 bs = text_size(F_LABEL, 14, bl);
-                        float bx = lx2 - 24 - bs.x - 20, by = H_ - 24 - (bs.y + 10) / 2;
-                        ImGui::SetCursorScreenPos(P(bx, by));
-                        bool go = ui_invisible_button("##updnow", S(bs.x + 20, bs.y + 10), ImGuiButtonFlags_EnableNav);
-                        bool hot = item_hot();
-                        dl->AddRectFilled(P(bx, by), P(bx + bs.x + 20, by + bs.y + 10), hot ? C_GOLD_HI : C_GOLD, 6 * g_s);
-                        text(dl, F_LABEL, 14, bx + 10, by + 5, IM_COL32(8, 14, 24, 255), bl);
-                        if (hot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                        // asked first: what happens, and that the player's things stay (LARECOMP_LAUNCHER_SHOT=<f>:askupdate)
-                        static bool shot_upd = getenv("LARECOMP_LAUNCHER_SHOT") && strstr(getenv("LARECOMP_LAUNCHER_SHOT"), ":askupdate");
-                        if (go || shot_upd) ImGui::OpenPopup("##updask"), shot_upd = false;
-                        ImGui::SetNextWindowPos(P(W_ / 2, H_ / 2), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-                        if (ImGui::BeginPopupModal("##updask", NULL, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar)) {
-                            ImGui::PushFont(g_font_menu);
-                            ImGui::TextColored(ImVec4(1, 0.72f, 0.4f, 1), "%s", (std::string(TR("Update to version ", "Atualizar para a versão ")) +
-                                                                                 tag_label(upd, false) + "?").c_str());
-                            ImGui::PopFont();
-                            if (upd_size > 0)
-                                ImGui::Text(TR("ZA Recomp downloads it (%.0f MB) from GitHub, replaces its program files and opens again.",
-                                               "O ZA Recomp baixa a versão nova (%.0f MB) do GitHub, troca os arquivos do programa e abre de novo."),
-                                            upd_size / 1e6);
-                            else
-                                ImGui::Text("%s", TR("ZA Recomp downloads it from GitHub, replaces its program files and opens again.",
-                                                     "O ZA Recomp baixa a versão nova do GitHub, troca os arquivos do programa e abre de novo."));
-                            if (g_update_rebuild == 1) {  // (the release's notes: another game-code id)
-                                ImGui::Spacing();
-                                ImGui::TextColored(ImVec4(1, 0.72f, 0.4f, 1), "%s",
-                                                   TR("This version changes the game code: after updating, the game is compiled again\n"
-                                                      "before you can play (about 10 to 30 minutes, once). Update now, or later?",
-                                                      "Esta versão muda o código do jogo: depois de atualizar, o jogo é compilado de novo\n"
-                                                      "antes de você poder jogar (de 10 a 30 minutos, uma vez). Atualizar agora ou depois?"));
-                                ImGui::TextDisabled("%s", TR("Saves, mods and settings are kept as they are.",
-                                                             "Saves, mods e configurações ficam como estão."));
-                            } else if (g_update_rebuild == 0) {
-                                ImGui::TextDisabled("%s", TR("No new compile of the game: saves, mods, settings and the compiled game are kept as they are.",
-                                                             "Sem compilar o jogo de novo: saves, mods, configurações e o jogo já compilado ficam como estão."));
-                            } else {
-                                ImGui::TextDisabled("%s", TR("Saves, mods and settings are kept as they are. If this version changes the game code,\n"
-                                                             "the game is compiled again when it opens (10 to 30 minutes, once).",
-                                                             "Saves, mods e configurações ficam como estão. Se esta versão mudar o código do jogo,\n"
-                                                             "o jogo é compilado de novo ao abrir (de 10 a 30 minutos, uma vez)."));
-                            }
-                            ImGui::Spacing();
-                            if (ImGui::Button(g_update_rebuild == 1 ? TR("Update now", "Atualizar agora") : TR("Update", "Atualizar"),
-                                              ImVec2(220 * g_s, 0)))
-                                g_update_go = true, ImGui::CloseCurrentPopup();
-                            ImGui::SameLine();
-                            ImGui::SetItemDefaultFocus();
-                            if (ImGui::Button(g_update_rebuild == 1 ? TR("Later", "Depois") : TR("Cancel", "Cancelar"), ImVec2(220 * g_s, 0)) ||
-                                ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
-                                ImGui::CloseCurrentPopup();
-                            ImGui::EndPopup();
-                        }
-                    }
-#endif
-                }
-            }
-            if (const char *f = getenv("LARECOMP_LAUNCHER_FONT")) {  // (test) which typeface this window shows
-                const char *b = strrchr(f, '/');
-                dl->AddText(P(8, 70), IM_COL32(255, 255, 255, 255), b ? b + 1 : f);
-            }
-            ImGui::End();
-            ImGui::PopStyleColor();
-            osk_draw(g_font_menu, s * 0.7f);  // (a text field activated with the controller)
+            if (preview_overlay) menu_ui_preview(scale, g_fonts);
+            else draw_launcher(win, status, busy, test_busy, typed_before, play);
             typed_before = ui_text_busy();
 
             ImGui::Render();
@@ -4478,6 +3935,15 @@ extern "C" void launcher_run(const char *root) {
             }
 #endif
         }
+        // Native input wakes immediately. The slower heartbeat still picks up asynchronous dialog, verification
+        // and update results, including after the pointer has settled over a control.
+        const int update = g_upd_state.load();
+        const bool transferring = update == UPD_DOWNLOAD || update == UPD_UNPACK || update == UPD_INSTALL;
+        const auto *context = ImGui::GetCurrentContext();
+        const bool hovering = ImGui::IsAnyItemHovered() && context->HoveredIdTimer < .65f;
+        if (!play && !shot_at && !busy && !g_mod_busy && !transferring && !desktop::transitioning() && !hovering &&
+            !io.WantTextInput && !ImGui::IsAnyItemActive() && !launcher_navigation_held() && context->InputEventsQueue.empty())
+            SDL_WaitEventTimeout(nullptr, 250);
     }
     // play: hand the window to the game
     settings_save();

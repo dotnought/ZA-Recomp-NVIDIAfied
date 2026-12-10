@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <algorithm>
 #include <atomic>
 #include <string>
 
@@ -15,6 +16,7 @@
 #include "imgui_internal.h"
 #include "osk.h"
 #include "pad_nav.h"
+#include "desktop_ui.h"
 
 static struct {
     int open;                        // a field's keyboard is up
@@ -123,35 +125,39 @@ int osk_keys(char *text, size_t cap, int max_chars, bool appearing, float scale,
     if (ImGui::IsKeyPressed(ImGuiKey_GamepadStart, false)) r = 1;
     if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, ImGuiInputFlags_Repeat, own)) del();
 
-    ImGui::PushFont(big);
-    ImGui::Text("%s_", text);
-    ImGui::PopFont();
+    const std::string displayed = std::string(text) + "_";
+    desktop::heading(displayed.c_str(), big);
     static const char *rows_u[] = {"ABCDEFGHIJ", "KLMNOPQRST", "UVWXYZ-.'!", "0123456789"};
     static const char *rows_l[] = {"abcdefghij", "klmnopqrst", "uvwxyz-.'!", "0123456789"};
     const char **rows = upper ? rows_u : rows_l;
-    float k = 70 * scale;
-    for (int row = 0; row < 4; row++) {
-        for (int i = 0; rows[row][i]; i++) {
-            if (i) ImGui::SameLine();
-            char lbl[8] = {rows[row][i], 0};
-            if (appearing && row == 0 && i == 0) {  // (cursor shown: else the first A only reveals it)
+    const float width = ImGui::GetContentRegionAvail().x;
+    const float gap = ImGui::GetStyle().ItemSpacing.x;
+    const int columns = width >= 380 * scale ? 10 : 5;
+    const float key = std::max(1.0f, (width - gap * (columns - 1)) / columns);
+    const float height = std::max(ImGui::GetFrameHeight(), 36 * scale);
+    for (int row = 0; row < 4; ++row) {
+        for (int i = 0; rows[row][i]; ++i) {
+            if (i % columns) ImGui::SameLine();
+            const char label[] = {rows[row][i], 0};
+            if (appearing && row == 0 && i == 0) {
                 ImGui::SetKeyboardFocusHere();
                 ImGui::SetNavCursorVisible(true);
             }
-            if (ImGui::Button(lbl, ImVec2(k, k))) add(rows[row][i]);
+            if (ImGui::Button(label, {key, height})) add(rows[row][i]);
         }
     }
-    if (ImGui::Button(upper ? "abc" : "ABC", ImVec2(k * 2, k))) upper = !upper;
-    ImGui::SameLine();
-    if (ImGui::Button("Space", ImVec2(k * 3, k)) && len > 0) add(' ');
-    ImGui::SameLine();
-    if (ImGui::Button("Delete", ImVec2(k * 2, k))) del();
-    ImGui::SameLine();
-    if (ImGui::Button("Cancel", ImVec2(k * 2, k))) r = -1;
-    ImGui::SameLine();
-    if (ImGui::Button("OK", ImVec2(k * 2, k))) r = 1;
-    ImGui::TextDisabled("%s  type      %s  delete      %s  OK      (%d / %d)", ui_pad_confirm_label(), ui_pad_back_label(),
-                        ui_pad_start_label(), len, max_chars);
+    if (desktop::action(upper ? "abc" : "ABC")) upper = !upper;
+    desktop::flow(75 * scale);
+    if (desktop::action("Space") && len > 0) add(' ');
+    desktop::flow(80 * scale);
+    if (desktop::action("Delete")) del();
+    desktop::flow(85 * scale);
+    if (desktop::action("Cancel")) r = -1;
+    desktop::flow(52 * scale);
+    if (desktop::action("OK", true, true)) r = 1;
+    const std::string hint = std::string(ui_pad_confirm_label()) + " type  ·  " + ui_pad_back_label() + " delete  ·  " +
+        ui_pad_start_label() + " OK  ·  " + std::to_string(chars()) + " / " + std::to_string(max_chars);
+    desktop::paragraph(hint.c_str());
     return r;
 }
 
@@ -180,17 +186,12 @@ void osk_draw(ImFont *big, float scale) {
         if (io.ConfigFlags & ImGuiConfigFlags_NavEnableKeyboard) { io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard; s.nav_kbd_off = true; }
     }
     g.WantTextInputNextFrame = 1;  // (typing stays on: the backends keep text input enabled; ui_text_busy)
-    float w = fminf(io.DisplaySize.x * 0.9f, 1100 * scale);
-    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(w, 0), ImGuiCond_Always);
-    if (!ImGui::BeginPopupModal("##osk", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
-                                                   ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize)) {
+    if (!desktop::dialog("##osk", scale, ImGuiWindowFlags_NoDecoration)) {
         finish(-1);
         return;
     }
-    ImGui::PushFont(big);
-    ImGui::TextColored(ImVec4(0.93f, 0.76f, 0.33f, 1), "%s", s.title);
-    ImGui::PopFont();
+    ImGui::SetWindowFontScale((scale / desktop::font_raster) / io.FontGlobalScale);
+    desktop::heading(s.title, big);
     int max = (int)(s.size < sizeof s.text ? s.size : sizeof s.text) - 1;
     int r = cancel ? -1 : osk_keys(s.text, sizeof s.text, max, s.appearing, scale, big);
     s.appearing = false;
@@ -198,5 +199,5 @@ void osk_draw(ImFont *big, float scale) {
         ImGui::CloseCurrentPopup();
         finish(r);
     }
-    ImGui::EndPopup();
+    desktop::end_dialog();
 }

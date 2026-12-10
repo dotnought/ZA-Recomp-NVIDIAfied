@@ -160,6 +160,7 @@ typedef struct {
     bool content_trade;   // trade evolutions without a trade (cache/content, made from the player's files by zaprompts
                           // --content: runtime/ui/launcher.mm launcher_content_kick; layered by runtime/services/fs.c).
                           // Off by default; from the next start
+    bool ui_reduce_motion; // reduce launcher and settings motion
     int ui_lang;      // UI_LANG_*: the start screen's language (runtime/ui/launcher.mm); auto = the system's
     // mods/ folders (runtime/services/fs.c layers them): '|' between names. order: first wins where two replace the
     // same file (folders not listed come after, by name); off: not loaded. Edited on the start screen's Mods page.

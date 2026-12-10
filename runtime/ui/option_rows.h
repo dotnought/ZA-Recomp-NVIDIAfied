@@ -20,7 +20,7 @@ static inline bool ui_invisible_button(const char *id, ImVec2 size, ImGuiButtonF
 }
 #endif
 
-void opt_begin(const char *id, float scale);
+void opt_begin(const char *id, float scale, bool companion = false);
 void opt_section(const char *title);
 bool opt_toggle(const char *label, bool *v, bool def, const char *desc);
 // wrap: past the last value back to the first (and the other way); false: stops at the ends

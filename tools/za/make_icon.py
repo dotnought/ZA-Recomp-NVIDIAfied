@@ -1,103 +1,92 @@
-"""ZA Recomp's icon: docs/icon/icon_1024.png (window icon at run time) and docs/icon/icon.ico (the .exe's).
-An original drawing - a lit tower over a city skyline at night and "ZA" - in the style of LAS Recomp's icon (rounded
-square, night gradient). Lettering: Baloo 2 SemiBold (OFL, third_party/fonts/Baloo2). Needs Pillow.
-Usage: python tools/za/make_icon.py
-"""
-import os
-import random
+"""Regenerate the vector identity and platform icons. Requires FontTools, Pillow and Inkscape."""
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+import subprocess
+import tempfile
+from pathlib import Path
 
-ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..')
-S = 4096  # drawn at 4x, downsampled (anti-aliasing)
-M, R = 400, 720  # margin and corner radius of the rounded square (as in the old icon: 100 / 180 at 1024)
+from fontTools.pens.svgPathPen import SVGPathPen
+from fontTools.ttLib import TTFont
+from PIL import Image
 
 
-def lerp(a, b, t):
-    return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(len(a)))
+ROOT = Path(__file__).resolve().parents[2]
+OUT = ROOT / "docs/icon"
+FONT = ROOT / "third_party/fonts/Inter/Inter-SemiBold.ttf"
+MARK = (
+    "M8 16H94L61 48H36L51 33H8Z "
+    "M66 43L96 84H7L39 53H64L50 67H69L54 48Z"
+)
+GREEN = "#adda8f"
+INK = "#121514"
+WHITE = "#eaefeb"
+
+
+def svg(width, height, title, body):
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
+        f'viewBox="0 0 {width} {height}" role="img" aria-label="{title}">\n'
+        f'<title>{title}</title>\n{body}\n</svg>\n'
+    )
+
+
+def outline(text, x, baseline, size, color):
+    with TTFont(FONT) as font:
+        glyphs = font.getGlyphSet()
+        cmap = font.getBestCmap()
+        scale = size / font["head"].unitsPerEm
+        paths = []
+        for char in text:
+            glyph = cmap[ord(char)]
+            pen = SVGPathPen(glyphs)
+            glyphs[glyph].draw(pen)
+            if pen.getCommands():
+                paths.append(f'<path transform="translate({x:.3f} {baseline}) scale({scale:.7f} {-scale:.7f})" d="{pen.getCommands()}"/>')
+            x += font["hmtx"][glyph][0] * scale
+    return f'<g fill="{color}">\n' + "\n".join(paths) + "\n</g>"
+
+
+def render(source, output, size):
+    subprocess.run(
+        ["inkscape", str(source), "--export-width", str(size), f"--export-filename={output}"],
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
 
 
 def main():
-    w = h = S - 2 * M
-    art = Image.new('RGBA', (w, h))
-    px = art.load()
-    top, mid, bot = (10, 14, 46), (40, 34, 92), (186, 92, 120)  # night sky to a warm city glow at the horizon
-    for y in range(h):
-        t = y / h
-        c = lerp(top, mid, t / 0.6) if t < 0.6 else lerp(mid, bot, (t - 0.6) / 0.4)
-        for x in range(w):
-            px[x, y] = c + (255,)
-    d = ImageDraw.Draw(art)
-    rnd = random.Random(7)
-    for _ in range(40):  # stars
-        x, y, r = rnd.randrange(w), rnd.randrange(int(h * 0.45)), rnd.choice((6, 8, 10, 14))
-        d.ellipse((x - r, y - r, x + r, y + r), fill=(255, 250, 230, rnd.randrange(150, 255)))
-
-    # the tower: a glow behind, then a tall tapering spire with a lit band
-    cx = int(w * 0.5)
-    glow = Image.new('RGBA', (w, h), (0, 0, 0, 0))
-    ImageDraw.Draw(glow).ellipse((cx - 900, int(h * 0.12), cx + 900, int(h * 0.95)), fill=(255, 196, 120, 120))
-    art.alpha_composite(glow.filter(ImageFilter.GaussianBlur(260)))
-    d = ImageDraw.Draw(art)
-    base_y, tip_y = int(h * 0.80), int(h * 0.10)
-    d.polygon([(cx - 230, base_y), (cx - 60, int(h * 0.30)), (cx, tip_y), (cx + 60, int(h * 0.30)), (cx + 230, base_y)],
-              fill=(28, 24, 58, 255))
-    d.polygon([(cx - 22, int(h * 0.16)), (cx, tip_y), (cx + 22, int(h * 0.16)), (cx + 40, int(h * 0.52)),
-               (cx - 40, int(h * 0.52))], fill=(255, 214, 140, 255))  # its lit edge
-    for i, y in enumerate((0.36, 0.48, 0.60)):  # lit rings
-        yy = int(h * y)
-        half = 70 + i * 50
-        d.rounded_rectangle((cx - half, yy - 18, cx + half, yy + 18), 18, fill=(255, 226, 160, 255))
-
-    # skyline in front, with lit windows
-    rnd = random.Random(3)
-    x = 0
-    while x < w:
-        bw = rnd.randrange(220, 420)
-        if abs(x + bw / 2 - cx) < 330:  # (the tower's base stays visible)
-            x += bw
-            continue
-        bh = rnd.randrange(int(h * 0.16), int(h * 0.34))
-        y0 = h - bh - int(h * 0.12)
-        d.rectangle((x, y0, x + bw - 30, h), fill=(20, 18, 44, 255))
-        for wy in range(y0 + 60, h - int(h * 0.12), 110):
-            for wx in range(x + 50, x + bw - 80, 90):
-                if rnd.random() < 0.45:
-                    d.rectangle((wx, wy, wx + 40, wy + 56), fill=(255, 210, 130, 220))
-        x += bw
-    d.rectangle((0, h - int(h * 0.12), w, h), fill=(16, 14, 36, 255))  # ground
-
-    # "ZA": gold to orange, a soft shadow, in the lower band
-    font = ImageFont.truetype(os.path.join(ROOT, 'third_party', 'fonts', 'Baloo2', 'Baloo2-SemiBold.ttf'), 1150)
-    text = 'ZA'
-    box = d.textbbox((0, 0), text, font=font)
-    tw, th = box[2] - box[0], box[3] - box[1]
-    tx, ty = (w - tw) // 2 - box[0], int(h * 0.97) - th - box[1]
-    shadow = Image.new('RGBA', (w, h), (0, 0, 0, 0))
-    ImageDraw.Draw(shadow).text((tx + 30, ty + 40), text, font=font, fill=(0, 0, 0, 200))
-    art.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(40)))
-    mask = Image.new('L', (w, h), 0)
-    ImageDraw.Draw(mask).text((tx, ty), text, font=font, fill=255)
-    grad = Image.new('RGBA', (w, h))
-    gp = grad.load()
-    for y in range(h):
-        c = lerp((255, 236, 130), (255, 132, 44), max(0.0, min(1.0, (y - ty) / max(1, th))))
-        for xx in range(w):
-            gp[xx, y] = c + (255,)
-    art.paste(grad, (0, 0), mask)
-
-    # rounded square, on a transparent canvas
-    shape = Image.new('L', (w, h), 0)
-    ImageDraw.Draw(shape).rounded_rectangle((0, 0, w - 1, h - 1), R, fill=255)
-    out = Image.new('RGBA', (S, S), (0, 0, 0, 0))
-    out.paste(art, (M, M), shape)
-    out = out.resize((1024, 1024), Image.LANCZOS)
-    icon_dir = os.path.join(ROOT, 'docs', 'icon')
-    out.save(os.path.join(icon_dir, 'icon_1024.png'))
-    out.save(os.path.join(icon_dir, 'icon.ico'), sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128),
-                                                       (256, 256)])
-    print('docs/icon/icon_1024.png, docs/icon/icon.ico')
+    mark = f'<path fill="{GREEN}" d="{MARK}"/>'
+    (OUT / "mark.svg").write_text(svg(100, 100, "ZA Recomp NVIDIAfied mark", mark))
+    background = f'<rect x="3" y="3" width="94" height="94" rx="16" fill="{INK}" stroke="#37413b" stroke-width="2"/>'
+    icon = background + f'<g transform="translate(14 14) scale(.72)">{mark}</g>'
+    (OUT / "icon.svg").write_text(svg(100, 100, "ZA Recomp NVIDIAfied application icon", icon))
+    name = "ZA Recomp: NVIDIAfied"
+    word = outline("ZA Recomp:", 0, 44, 40, WHITE) + outline("NVIDIAfied", 238, 44, 40, GREEN)
+    (OUT / "wordmark.svg").write_text(svg(470, 62, name, word))
+    lock = f'<g transform="translate(0 0) scale(.62)">{mark}</g><g transform="translate(78 0)">{word}</g>'
+    (OUT / "lockup.svg").write_text(svg(548, 62, name, lock))
+    banner = (
+        f'<rect width="1280" height="320" fill="{INK}"/>'
+        '<path d="M0 310H1280V320H0Z" fill="#293b2e"/>'
+        '<path d="M1168 0H1280L1000 320H888Z" fill="#1c2720"/>'
+        f'<g transform="translate(86 100) scale(1.2)">{mark}</g>'
+        + outline("ZA Recomp:", 245, 178, 63, WHITE)
+        + outline("NVIDIAfied", 603, 178, 63, GREEN)
+        + outline("Independent PC recompilation project", 248, 223, 21, "#a9b6ad")
+    )
+    (OUT / "banner.svg").write_text(svg(1280, 320, name, banner))
+    render(OUT / "icon.svg", OUT / "icon_1024.png", 1024)
+    with tempfile.TemporaryDirectory() as temp:
+        icons = []
+        for size in (16, 24, 32, 48, 64, 128, 256, 512, 1024):
+            file = Path(temp) / f"{size}.png"
+            render(OUT / "icon.svg", file, size)
+            with Image.open(file) as image:
+                icons.append(image.convert("RGBA"))
+            if size in (16, 32, 64):
+                icons[-1].save(OUT / f"icon_{size}.png")
+        icons[6].save(OUT / "icon.ico", sizes=[im.size for im in icons[:7]], append_images=icons[:6])
+        icons[-1].save(OUT / "icon.icns", append_images=icons)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()
