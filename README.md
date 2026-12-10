@@ -17,7 +17,7 @@
 
 ![Launcher setup shown in the native Linux build](docs/screenshots/nvidiafied-launcher.png)
 
-[Graphics settings](docs/screenshots/nvidiafied-settings.png) · [Small-window confirmation](docs/screenshots/nvidiafied-dialog.png) · [UI preview and validation](docs/interface.md)
+[Graphics settings](docs/screenshots/nvidiafied-settings.png) · [Small-window confirmation](docs/screenshots/nvidiafied-dialog.png) · [8-second walkthrough](docs/screenshots/nvidiafied-walkthrough.mp4) · [UI preview and validation](docs/interface.md)
 
 ## Install on Windows
 

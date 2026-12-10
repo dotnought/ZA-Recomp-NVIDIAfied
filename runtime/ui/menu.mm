@@ -1854,6 +1854,13 @@ void menu_tabs_draw(float scale, ImFont *font, ImFont *font_big, bool in_game, v
     g_font = f0, g_font_big = f1;
 }
 
+static float settings_scale(ImVec2 area, float os_scale) {
+    // A full-screen settings overlay should remain legible from a distance. Short and narrow surfaces still use
+    // logical DPI and the compact layout, including ultrawide windows that have little height.
+    const float reading_scale = std::clamp(std::min(area.x / 1500, area.y / 1120), 1.0f, 3.0f);
+    return std::max(os_scale, reading_scale);
+}
+
 static void settings_surface(float scale, desktop::Fonts fonts, float visibility, bool interactive) {
     const auto size = ImGui::GetIO().DisplaySize;
     const float edge = (size.x / scale < 730 ? 10 : 22) * scale;
@@ -1895,7 +1902,9 @@ static void settings_surface(float scale, desktop::Fonts fonts, float visibility
 void menu_ui_preview(float scale, desktop::Fonts fonts) {
     const int game_is_la = g_game_is_la;
     g_game_is_la = false;
-    settings_surface(scale, fonts, 1.0f, true);
+    const float effective = settings_scale(ImGui::GetIO().DisplaySize, scale);
+    desktop::style(effective);
+    settings_surface(effective, fonts, 1.0f, true);
     g_game_is_la = game_is_la;
 }
 
@@ -2050,9 +2059,10 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     }
 
     if (visible) {
-        desktop::style(g_interface_scale.load());
-        settings_surface(g_interface_scale.load(), g_menu_fonts, visibility, open);
-        if (open || osk_is_open()) osk_draw(g_menu_fonts.title, g_interface_scale.load());
+        const float effective = settings_scale(io.DisplaySize, g_interface_scale.load());
+        desktop::style(effective);
+        settings_surface(effective, g_menu_fonts, visibility, open);
+        if (open || osk_is_open()) osk_draw(g_menu_fonts.title, effective);
         desktop::style(scale);
     }
 

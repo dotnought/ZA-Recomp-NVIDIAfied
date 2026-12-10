@@ -3176,6 +3176,12 @@ static bool draw_play(SDL_Window *win, std::string &status, bool busy, bool prev
                           : ready ? TR("Change game folder", "Trocar pasta do jogo")
                                   : TR("Set up your game", "Prepare o seu jogo");
         desktop::heading(title, g_fonts.medium);
+        if (failed) {
+            ImGui::Spacing();
+            desktop::status(failure ? fail_head(failure, g_pt) : job.c_str(), desktop::error);
+            if (!detail.empty()) desktop::paragraph(detail.c_str());
+            if (failure) desktop::paragraph(build_under_wine(failure) ? wine_build_hint(g_pt) : fail_hint(failure, g_pt));
+        }
         if (restart) desktop::paragraph(TR("Restart to apply the changed code patches, then compile.",
                                             "Reinicie para aplicar as mudanças nos patches de código e compile."));
         else if (mod_code) desktop::paragraph(TR("Compile the enabled code mods once before playing.",
@@ -3223,12 +3229,6 @@ static bool draw_play(SDL_Window *win, std::string &status, bool busy, bool prev
         if (g_changing_folder && ready) {
             desktop::flow(115 * scale);
             if (desktop::action(TR("Cancel", "Cancelar")) || back) g_changing_folder = false, g_focus_play = true;
-        }
-        if (failed) {
-            ImGui::Spacing();
-            desktop::status(failure ? fail_head(failure, g_pt) : job.c_str(), desktop::error);
-            if (!detail.empty()) desktop::paragraph(detail.c_str());
-            if (failure) desktop::paragraph(build_under_wine(failure) ? wine_build_hint(g_pt) : fail_hint(failure, g_pt));
         }
         return false;
     }
