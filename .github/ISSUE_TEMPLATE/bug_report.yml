@@ -1,5 +1,5 @@
 name: "Bug / crash · Bug / travamento"
-description: "Something went wrong in ZA Recomp: a crash, a freeze, a graphics problem. / Algo deu errado no ZA Recomp: crash, travamento, problema gráfico."
+description: "Something went wrong in ZA Recomp: NVIDIAfied: a crash, a freeze, a graphics problem. / Algo deu errado no ZA Recomp: NVIDIAfied: crash, travamento, problema gráfico."
 labels: ["bug"]
 body:
   - type: markdown
@@ -8,7 +8,7 @@ body:
         **EN:** Thanks for reporting! The **log** is what lets us find the cause, so please attach it below. Without it we usually can't tell what happened.
         **PT:** Obrigado por relatar! O **log** é o que nos deixa achar a causa, então anexe ele abaixo. Sem ele quase nunca dá para saber o que aconteceu.
 
-        **Where the logs are / Onde ficam os logs** — in the ZA Recomp folder / na pasta do ZA Recomp:
+        **Where the logs are / Onde ficam os logs** — in the ZA Recomp: NVIDIAfied folder / na pasta do ZA Recomp: NVIDIAfied:
         - `logs/play.log`: the last game session / a última sessão do jogo
         - `logs/play-anterior.log`: the session before it (use this one if you already opened the game again after the problem) / a sessão anterior (use esta se você já abriu o jogo de novo depois do problema)
         - `logs/launcher.log`: the start screen (setup, compiling, updates) / a tela inicial (instalação, compilação, atualizações)
@@ -40,7 +40,7 @@ body:
   - type: input
     id: version
     attributes:
-      label: "ZA Recomp version · Versão do ZA Recomp"
+      label: "ZA Recomp: NVIDIAfied version · Versão do ZA Recomp: NVIDIAfied"
       description: "Shown on the start screen and in the first line of play.log. · Aparece na tela inicial e na primeira linha do play.log."
       placeholder: "v0.1.23"
     validations:

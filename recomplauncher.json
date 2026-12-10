@@ -1,8 +1,8 @@
 {
   "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
   "format": 1,
-  "repo": "Hexveil404/PokeZ-ARecomp",
-  "name": "ZA Recomp",
+  "repo": "dotnought/ZA-Recomp-NVIDIAfied",
+  "name": "ZA Recomp: NVIDIAfied",
   "inputs": [
     {
       "id": "game",

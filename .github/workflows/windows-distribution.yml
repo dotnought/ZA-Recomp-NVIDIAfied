@@ -1,0 +1,52 @@
+name: Windows distribution
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'runtime/ui/**'
+      - 'runtime/platform/windows.*'
+      - 'third_party/fonts/Inter/**'
+      - 'docs/icon/**'
+      - 'tools/za/dist.sh'
+      - '.github/workflows/windows-distribution.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  portable:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - name: Use LF for shell scripts
+        shell: pwsh
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          path-type: inherit
+          install: make git bison flex patch
+          pacboy: >-
+            clang:p lld:p gcc:p binutils:p sdl3:p vulkan-devel:p
+            shaderc:p vulkan-memory-allocator:p spirv-tools:p pkgconf:p
+            nasm:p meson:p ninja:p python-mako:p python-yaml:p
+      - name: Package the portable application
+        shell: msys2 {0}
+        run: ZIP=1 bash tools/za/dist.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ZA-Recomp-NVIDIAfied-Windows-x64
+          path: |
+            build/dist-za/ZA-Recomp-NVIDIAfied-windows.zip
+            build/release-gamelib.txt
+          if-no-files-found: error
+          compression-level: 0

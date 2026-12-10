@@ -1,7 +1,4 @@
-# Building LAS Recomp on Windows (x86-64)
-
-Status: part of main. Builds and runs the game on Vulkan (with your own game files); `make dist` packages the
-release zip.
+# Building ZA Recomp: NVIDIAfied on Windows
 
 ## One-time setup
 Run in PowerShell from the repo root:
@@ -26,15 +23,16 @@ files (as for players), given the generator and the compiler (`make gen-helper`,
 Run from a shell that has `C:\msys64\ucrt64\bin` on PATH (SDL3, FFmpeg, Vulkan, shaderc DLLs).
 
 ## Package
-    make rando-helper   # the seed generator without Python (build/helper/rando-gen)
-    make gen-helper     # the game code generator without Python (build/helper/lasgen)
-    tools/fetch_zig.sh  # the compiler the start screen builds the game code with (build/zig)
-    make dist           # -> build/dist/LAS Recomp-<version>-windows.zip (no game code inside)
 
-The zip's `LAS Recomp/` folder holds `lasrecomp.exe` (icon from `docs/icon/icon.ico`, via windres),
-`rando-gen/` and the MSYS2 DLLs. No installer: game files, saves, seeds and settings are kept next to the exe, so
-the folder must be writable (the app says so and quits if it isn't, e.g. under Program Files). A source checkout
-with `extracted/` in the starting folder keeps using that folder instead.
+Use `ZIP=1 bash tools/za/dist.sh` in the MSYS2 UCRT64 environment. The script builds
+the portable archive at `build/dist-za/ZA-Recomp-NVIDIAfied-windows.zip`. It uses
+Python 3.12, .NET 8, the UCRT64 toolchain, and the Mesa build dependencies listed
+in `tools/dx12/build_dozen.sh`. It packages the importer, compiler and runtime
+without requiring game files. The Windows distribution workflow runs this path
+and makes the ZIP downloadable as an artifact.
+
+The portable program name is `lasrecomp.exe`. Its location and existing data
+paths matter for upgrades. See the migration instructions in the project README.
 
 ## Differences from macOS
 - Guest window 0x70_0000_0000..0x73_2000_0000 is reserved with VirtualAlloc and committed per region
