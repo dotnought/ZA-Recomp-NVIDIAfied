@@ -2345,7 +2345,7 @@ static float launcher_scale(SDL_Window *win) {
     return desktop::display_scale(win, false);
 }
 extern "C" int g_start_screen;  // runtime/hle/warp.c: the start screen is up (no game loaded: don't read its memory)
-void menu_tabs_draw(float scale, ImFont *font, ImFont *font_big, bool in_game, void (*prelaunch)(float));  // menu.mm
+void menu_tabs_draw(float scale, ImFont *font, ImFont *font_big, bool in_game, void (*prelaunch)(float), bool shortcuts);  // menu.mm
 void menu_tabs_focus(bool first_tab);
 extern int g_tab_request_ext;
 extern "C" void menu_apply_window_requests(void *sdl_window);
@@ -3345,7 +3345,7 @@ static void draw_mods(SDL_Window *win, float scale) {
         auto &mod = g_mods[i];
         ImGui::PushID(mod.name.c_str());
         desktop::heading(mod.name.c_str(), g_fonts.medium);
-        ImGui::TextDisabled(TR("%d files", "%d arquivos"), mod.files);
+        ImGui::TextDisabled(mod.files == 1 ? TR("%d file", "%d arquivo") : TR("%d files", "%d arquivos"), mod.files);
         changed |= desktop::switch_button(TR("Enabled", "Ativo"), &mod.on);
         if (mod.code) {
             desktop::flow(115 * scale);
@@ -3508,6 +3508,7 @@ static void draw_launcher(SDL_Window *win, std::string &status, bool busy, bool 
     const float inset = (display.x / scale < 490 ? 12 : 24) * scale;
     const float width = std::min(display.x, 1250 * scale);
     const bool sidebar = width / scale >= 830;
+    const bool compact_height = display.y / scale < 400;
     const bool has_popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
     int binding;
     bind_capture_active(&binding, nullptr, nullptr);
@@ -3530,7 +3531,12 @@ static void draw_launcher(SDL_Window *win, std::string &status, bool busy, bool 
                  ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     ImGui::PopStyleVar(2);
     ImGui::PushFont(g_fonts.body);
-    desktop::brand(29 * scale, g_fonts.medium);
+    const float brand_width = ImGui::CalcTextSize(desktop::product).x + 46 * scale;
+    if (compact_height && width < brand_width + 176 * scale) {
+        desktop::mark(ImGui::GetWindowDrawList(), ImGui::GetCursorScreenPos(), 29 * scale);
+        ImGui::Dummy({29 * scale, 29 * scale});
+        desktop::tooltip(desktop::product);
+    } else desktop::brand(29 * scale, g_fonts.medium);
     const float tools_width = 143 * scale;
     if (ImGui::GetItemRectMax().x + tools_width <= ImGui::GetWindowPos().x + width - inset) {
         ImGui::SameLine(ImGui::GetWindowWidth() - inset - tools_width);
@@ -3570,6 +3576,18 @@ static void draw_launcher(SDL_Window *win, std::string &status, bool busy, bool 
         desktop::paragraph(LARECOMP_VERSION);
         ImGui::EndChild();
         ImGui::SameLine(0, inset);
+    } else if (compact_height) {
+        ImGui::SetNextItemWidth(std::min(245 * scale, ImGui::GetContentRegionAvail().x));
+        if (ImGui::BeginCombo("##sections", labels[g_tab])) {
+            for (int i = 0; i < N_TABS; ++i) {
+                ImGui::BeginDisabled(busy && i == TAB_SETTINGS);
+                if (ImGui::Selectable(labels[i], g_tab == i)) g_tab = i;
+                if (g_tab == i) ImGui::SetItemDefaultFocus();
+                ImGui::EndDisabled();
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::Separator();
     } else {
         float room = ImGui::GetContentRegionAvail().x;
         for (int i = 0; i < N_TABS; i++) {
@@ -3606,7 +3624,7 @@ static void draw_launcher(SDL_Window *win, std::string &status, bool busy, bool 
     case TAB_MODS: draw_mods(win, scale); break;
     case TAB_SAVES: draw_saves(win, scale); break;
     case TAB_SETTINGS:
-        menu_tabs_draw(scale, g_fonts.body, g_fonts.title, false, prelaunch_tab);
+        menu_tabs_draw(scale, g_fonts.body, g_fonts.title, false, prelaunch_tab, prior == g_tab);
         break;
     case TAB_ABOUT:
         draw_about(scale);
@@ -3625,7 +3643,7 @@ static void draw_launcher(SDL_Window *win, std::string &status, bool busy, bool 
     ImGui::PopStyleVar();
     ImGui::PopFont();
     ImGui::End();
-    osk_draw(g_fonts.title, scale * .65f);
+    osk_draw(g_fonts.title, scale);
 }
 
 extern "C" void launcher_run(const char *root) {

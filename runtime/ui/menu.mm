@@ -101,12 +101,14 @@ static void push(const QEvent &e) {
 
 // A line at the bottom of the screen for a few seconds, from any thread (runtime/hle/framepace.c: 60 fps turned off)
 static char g_notice_text[256];
-static std::atomic<uint64_t> g_notice_until{0};
+static std::atomic<uint64_t> g_notice_until{0}, g_notice_start{0};
 extern "C" void menu_notice(const char *text, int seconds) {
     pthread_mutex_lock(&q_lock);
     snprintf(g_notice_text, sizeof g_notice_text, "%s", text);
     pthread_mutex_unlock(&q_lock);
-    g_notice_until = SDL_GetTicks() + (uint64_t)seconds * 1000;
+    const uint64_t now = SDL_GetTicks();
+    g_notice_start = now;
+    g_notice_until = now + (uint64_t)seconds * 1000;
 }
 
 bool menu_is_open(void) { return g_open.load(); }
@@ -1468,13 +1470,14 @@ static void kbd_nav_keyboard(ImGuiIO &io, bool off) {
 
 static void keyboard_draw(ImGuiIO &io, float scale) {
     ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(0, 0, 0, 120));
-    float w = fminf(io.DisplaySize.x * 0.9f, 1100 * scale);
+    float w = fminf(io.DisplaySize.x * 0.9f, 920 * scale);
+    ImGui::SetNextWindowSizeConstraints({w, 1}, {w, io.DisplaySize.y * .92f});
     ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(ImVec2(w, 0), ImGuiCond_Always);
     ImGui::Begin("##kbd", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                                     ImGuiWindowFlags_AlwaysAutoResize);
     ImGui::PushFont(g_font_big);
-    ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s", TR("Enter your name", "Digite seu nome"));
+    desktop::paragraph(TR("Enter your name", "Digite seu nome"), desktop::accent);
     ImGui::PopFont();
     static unsigned drawn_sequence;
     static bool was_pad;
@@ -1622,7 +1625,7 @@ static void focus_check(bool down, bool up, bool any_down, int focused_tab, int 
 // The tab bar and its pages, into the current window: the in-game menu, and the start screen's Settings (in_game
 // false: nothing of the game is loaded yet - the tabs that need it are greyed out; prelaunch: the start screen's own
 // first tab, game files and fonts, drawn by launcher.mm).
-static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
+static void tabs_body(float scale, bool in_game, void (*prelaunch)(float), bool shortcuts) {
     // (id: the page; -1 = Prelaunch)
     struct Tab { const char *name; int id; bool on; };
     Tab tabs[12];
@@ -1658,7 +1661,7 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
     bool any_popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId), typing = ui_text_busy();
     static int focused_tab = -99;  // the tab the controller's cursor is on (from the frame before; -99: none)
     bool switching = false;  // (L / R this frame: the page changes next frame)
-    if (!any_popup && !typing) {
+    if (shortcuts && !any_popup && !typing) {
         int step = ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || ImGui::IsKeyPressed(ImGuiKey_E, false) ? 1
                  : ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || ImGui::IsKeyPressed(ImGuiKey_Q, false) ? -1 : 0;
         if (step) {
@@ -1745,28 +1748,52 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
     }
     g_tab = tabs[cur].id;
     const float room = ImGui::GetContentRegionAvail().x;
-    // Wrap measured labels into additional rows when the settings surface gets narrow.
-    for (int k = 0; k < ntabs; k++) {
-        const Tab &tab = tabs[k];
-        const float needed = ImGui::CalcTextSize(tab.name).x + ImGui::GetFontSize() * 1.55f;
-        if (k) desktop::flow(needed);
-        ImGui::PushID(tab.id);
-        if (desktop::navigation(tab.name, g_tab == tab.id, tab.on, std::min(room, needed))) {
-            g_tab = tab.id;
-            g_focus_frames = 0;
-            g_focus_tab = tab.id;
+    if (ImGui::GetContentRegionAvail().y < 260 * scale) {
+        const char *label = tabs[cur].name;
+        ImGui::SetNextItemWidth(std::min(room, 225 * scale));
+        const ImGuiID selector = ImGui::GetID("##settings-sections");
+        const bool combo = ImGui::BeginCombo("##settings-sections", label);
+        if (combo) {
+            for (int k = 0; k < ntabs; ++k) {
+                const auto &tab = tabs[k];
+                ImGui::BeginDisabled(!tab.on);
+                if (ImGui::Selectable(tab.name, g_tab == tab.id)) g_tab = tab.id;
+                if (g_tab == tab.id) ImGui::SetItemDefaultFocus();
+                ImGui::EndDisabled();
+            }
+            ImGui::EndCombo();
         }
-        if (g_focus_tab == -1 && !prelaunch) g_focus_tab = 8;
-        const bool focus_here = g_focus_tab == tab.id || (g_focus_tab == -100 && g_tab == tab.id);
-        if (focus_here && tab.on) {
-            ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
+        if (g_focus_tab != -99 && !combo) {
+            ImGui::SetFocusID(selector, ImGui::GetCurrentWindow());
             ImGui::SetNavCursorVisible(true);
-            if (++g_focus_frames >= 3) g_focus_tab = -99, g_focus_frames = 0;
-            else g_focus_tab = tab.id;
+            g_focus_frames = 0;
+            g_focus_tab = -99;
         }
-        if (ImGui::IsItemFocused()) focused_tab = tab.id;
-        else if (focused_tab == tab.id) focused_tab = -99;
-        ImGui::PopID();
+        focused_tab = g.NavId == selector ? g_tab : -99;
+    } else {
+        // Wrap measured labels into additional rows when the settings surface gets narrow.
+        for (int k = 0; k < ntabs; k++) {
+            const Tab &tab = tabs[k];
+            const float needed = ImGui::CalcTextSize(tab.name).x + ImGui::GetFontSize() * 1.55f;
+            if (k) desktop::flow(needed);
+            ImGui::PushID(tab.id);
+            if (desktop::navigation(tab.name, g_tab == tab.id, tab.on, std::min(room, needed))) {
+                g_tab = tab.id;
+                g_focus_frames = 0;
+                g_focus_tab = tab.id;
+            }
+            if (g_focus_tab == -1 && !prelaunch) g_focus_tab = 8;
+            const bool focus_here = g_focus_tab == tab.id || (g_focus_tab == -100 && g_tab == tab.id);
+            if (focus_here && tab.on) {
+                ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
+                ImGui::SetNavCursorVisible(true);
+                if (++g_focus_frames >= 3) g_focus_tab = -99, g_focus_frames = 0;
+                else g_focus_tab = tab.id;
+            }
+            if (ImGui::IsItemFocused()) focused_tab = tab.id;
+            else if (focused_tab == tab.id) focused_tab = -99;
+            ImGui::PopID();
+        }
     }
     ImGui::Separator();
     if (g_tab != g_shown_tab) {
@@ -1820,10 +1847,10 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
         if (tabs[k].id == g_tab) focus_check(down1, up1, down, focused_tab, g_tab, tabs[k].name);
 }
 
-void menu_tabs_draw(float scale, ImFont *font, ImFont *font_big, bool in_game, void (*prelaunch)(float)) {
+void menu_tabs_draw(float scale, ImFont *font, ImFont *font_big, bool in_game, void (*prelaunch)(float), bool shortcuts) {
     ImFont *f0 = g_font, *f1 = g_font_big;
     g_font = font, g_font_big = font_big;
-    tabs_body(scale, in_game, prelaunch);
+    tabs_body(scale, in_game, prelaunch, shortcuts);
     g_font = f0, g_font_big = f1;
 }
 
@@ -1854,7 +1881,7 @@ static void settings_surface(float scale, desktop::Fonts fonts, float visibility
     ImGui::Separator();
     const bool popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId), typing = ui_text_busy();
     if (!interactive) ImGui::SetNavCursorVisible(false);
-    menu_tabs_draw(scale, fonts.body, fonts.title, true, nullptr);
+    menu_tabs_draw(scale, fonts.body, fonts.title, true, nullptr, interactive);
     if (interactive && !popup && !typing && !ui_text_busy() && !controls_ui_took_back() && !rando_tab_took_back() &&
         ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
         (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)))
@@ -1899,7 +1926,9 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     bool trkd = !visible && tracker_dungeon_wanted();
     bool chaos = !visible && chaos_overlay_wanted();
     bool kbd = g_kbd.load() == 1;
-    bool notice = SDL_GetTicks() < g_notice_until.load();  // (menu_notice: a line at the bottom for a few seconds)
+    const uint64_t now_ms = ticks / 1000000;
+    const uint64_t notice_until = g_notice_until.load();
+    bool notice = now_ms < notice_until;  // (menu_notice: a line at the bottom for a few seconds)
     if (devtools_frame) devtools_frame();  // (every presented frame: its time)
     bool dt = dt_open();
     bool race = race_overlay_wanted();  // (run timer, race seed hash: race_overlay.mm)
@@ -1996,13 +2025,19 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         pthread_mutex_unlock(&q_lock);
         ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y - 40 * scale), 0, ImVec2(0.5f, 1));
         ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(io.DisplaySize.x * 0.8f, FLT_MAX));
-        ImGui::SetNextWindowBgAlpha(0.8f);
+        const uint64_t started = g_notice_start.load();
+        const float enter = desktop::ease((now_ms >= started ? now_ms - started : 0) / 160.0f);
+        const float leave = desktop::ease((notice_until - now_ms) / 160.0f);
+        const float alpha = desktop::reduced_motion() ? 1.0f : std::min(enter, leave);
+        ImGui::PushStyleVar(ImGuiStyleVar_Alpha, alpha);
+        ImGui::SetNextWindowBgAlpha(0.92f * alpha);
         ImGui::Begin("##notice", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                                            ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing);
         ImGui::PushTextWrapPos(io.DisplaySize.x * 0.75f);
         ImGui::TextUnformatted(text);
         ImGui::PopTextWrapPos();
         ImGui::End();
+        ImGui::PopStyleVar();
     }
 
     if (race) race_overlay_draw(io.DisplaySize, g_menu_fonts.title, scale);
@@ -2017,7 +2052,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     if (visible) {
         desktop::style(g_interface_scale.load());
         settings_surface(g_interface_scale.load(), g_menu_fonts, visibility, open);
-        if (open || osk_is_open()) osk_draw(g_font_big, scale);
+        if (open || osk_is_open()) osk_draw(g_menu_fonts.title, g_interface_scale.load());
         desktop::style(scale);
     }
 

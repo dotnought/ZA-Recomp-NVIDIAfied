@@ -24,7 +24,7 @@ static float g_scale = 1;
 static std::string g_desc_hover, g_desc_focus, g_desc_shown;  // this frame's hovered / selected row, and the last shown
 static std::string g_desc_first;  // the page's first row (shown until a row is selected or hovered)
 
-static bool g_compact;
+static bool g_compact, g_inline_description;
 static const ImU32 kAccent = desktop::accent;
 static bool g_next_disabled;
 void opt_disable_next(void) { g_next_disabled = true; }
@@ -80,8 +80,9 @@ void opt_begin(const char *id, float scale, bool companion) {
     ImGui::PushID(id);
     g_compact = avail.x < 720 * scale;
     const float available_height = std::max(1.0f, avail.y);
+    g_inline_description = g_compact && !companion && available_height < 135 * scale;
     float width = g_compact ? 0 : std::max(avail.x * .64f, avail.x - 320 * scale);
-    float height = g_compact ? available_height * (companion ? .47f : .76f) : available_height;
+    float height = g_compact && !g_inline_description ? available_height * (companion ? .47f : .76f) : available_height;
     ImGui::BeginChild("##rows", {width, std::max(1.0f, height)}, ImGuiChildFlags_None, ImGuiWindowFlags_NavFlattened);
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, 4 * scale));  // (rows close)
     g_desc_first.clear();
@@ -118,7 +119,10 @@ static int row(const char *label, const std::string &value, bool changed, const 
     const float label_height = ImGui::CalcTextSize(label, nullptr, false, label_width).y;
     const float value_height = vw > 0 ? ImGui::CalcTextSize(value.c_str(), nullptr, false, vw + .5f).y : fs;
     const float main_height = std::max({fs * 1.8f, label_height + 2 * pad, value_height + 2 * pad});
-    const float h = main_height + (track ? 13 * g_scale : 0);
+    const bool show_description = g_inline_description && desc && *desc;
+    const float desc_width = std::max(1.0f, w - 2 * pad);
+    const float desc_height = show_description ? ImGui::CalcTextSize(desc, nullptr, false, desc_width).y + pad : 0;
+    const float h = main_height + desc_height + (track ? 13 * g_scale : 0);
     ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));  // (the row's own border shows the selection)
     bool clicked = ui_invisible_button("##row", ImVec2(w, h), ImGuiButtonFlags_EnableNav);
     ImGui::PopStyleColor();
@@ -204,6 +208,8 @@ static int row(const char *label, const std::string &value, bool changed, const 
         dl->AddLine({right, cy}, {right-a, cy+a}, color(kAccent), 1.5f);
         if (step == 1) step = 2;
     }
+    if (show_description) dl->AddText(ImGui::GetFont(), fs, {p.x + pad, p.y + main_height}, color(desktop::muted),
+                                     desc, nullptr, desc_width, &clip);
     if (track) {
         const float a = p.x + pad, b = bottom.x - pad, y = bottom.y - 9 * g_scale;
         dl->AddLine({a,y}, {b,y}, color(desktop::border), 3 * g_scale);
@@ -212,12 +218,12 @@ static int row(const char *label, const std::string &value, bool changed, const 
         dl->AddCircleFilled({x,y}, 3.8f * g_scale, color(kAccent));
         const ImGuiIO &io = ImGui::GetIO();
         if (drag && !off && (ImGui::IsItemActive() || clicked) && GImGui->ActiveIdSource == ImGuiInputSource_Mouse &&
-            io.MouseClickedPos[0].y >= p.y + main_height - 3 * g_scale) {
+            io.MouseClickedPos[0].y >= p.y + main_height + desc_height - 3 * g_scale) {
             *drag = std::clamp((io.MousePos.x - a) / (b - a), 0.0f, 1.0f);
             step = 0;
         }
     }
-    if (desc && *desc) desktop::tooltip(desc);
+    if (g_compact && !g_inline_description && desc && *desc) desktop::tooltip(desc);
     if (dup) ImGui::PopID();
     ImGui::PopID();
     return step;
@@ -394,9 +400,11 @@ void opt_desc_text(void) {
 
 void opt_end(void) {
     left_end();
-    right_begin("##desc", ImGuiWindowFlags_NoNav);
-    opt_desc_text();
-    ImGui::EndChild();
+    if (!g_inline_description) {
+        right_begin("##desc", ImGuiWindowFlags_NoNav);
+        opt_desc_text();
+        ImGui::EndChild();
+    }
     ImGui::PopID();
 }
 
