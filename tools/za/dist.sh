@@ -1,5 +1,5 @@
 #!/bin/bash
-# ZA Recomp release for Windows: build/dist-za/ZA Recomp/ (ZIP=1: + ZA-Recomp-windows.zip). No game code or game files:
+# ZA Recomp release for Windows: build/dist-za/ZA Recomp/ (ZIP=1: + ZA-Recomp-NVIDIAfied-windows.zip). No game code or game files:
 # the start screen reads the player's own .xci / .nsp with their prod.keys (zaimport/) and recompiles the game on their
 # machine (lasgen/ = tools/gen.py frozen by PyInstaller, zig/ = the compiler, gamelib-src/ = the headers it includes).
 # Run from Git Bash with MSYS2 (UCRT64) installed, Python 3.12 (py launcher) and the .NET 8 SDK. Downloads once: zig
@@ -75,9 +75,10 @@ cp build/zaimport/zaimport.exe "$D/zaimport/"
 cp runtime/cpu.h runtime/simd.h runtime/simd_fp.h runtime/gamelib.h runtime/modlib.h tools/gamelib_entry.c tools/modlib_entry.c runtime/hle/hle_symbols.txt \
     "$D/gamelib-src/"
 cp docs/icon/icon_1024.png "$D/icon.png"
-cp third_party/fonts/Baloo2/Baloo2-SemiBold.ttf "$D/"
-cp third_party/fonts/Baloo2/OFL.txt "$D/Baloo2-OFL.txt"
+cp third_party/fonts/Inter/Inter-Regular.ttf third_party/fonts/Inter/Inter-SemiBold.ttf "$D/"
+cp third_party/fonts/Inter/LICENSE.txt "$D/Inter-OFL.txt"
 cp README.md LICENSE "$D/"
+cp third_party/imgui/LICENSE.txt "$D/Dear-ImGui-LICENSE.txt"
 cp recomplauncher.json "$D/"
 mkdir -p "$D/docs"
 cp docs/XBOX-ATTACK-LAYOUT.md "$D/docs/"
@@ -130,6 +131,6 @@ print(f'program-files.txt: {len(rows)} files')
 EOF
 du -sh "$D"
 if [ "${ZIP:-0}" = 1 ]; then
-    (cd build/dist-za && /c/Windows/System32/tar.exe -a -cf ZA-Recomp-windows.zip "ZA Recomp")
-    ls -la build/dist-za/ZA-Recomp-windows.zip
+    (cd build/dist-za && /c/Windows/System32/tar.exe -a -cf ZA-Recomp-NVIDIAfied-windows.zip "ZA Recomp")
+    ls -la build/dist-za/ZA-Recomp-NVIDIAfied-windows.zip
 fi

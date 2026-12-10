@@ -1,6 +1,6 @@
 #!/bin/bash
 # ZA Recomp release for Linux x86-64, built natively (the Linux counterpart of tools/za/dist.sh):
-# build/dist/ZA Recomp-<version>-linux-x86_64.AppImage, and from the same files ZA Recomp-<version>-linux-x86_64.zip
+# build/dist/ZA Recomp NVIDIAfied-<version>-linux-x86_64.AppImage, and from the same files ZA Recomp NVIDIAfied-<version>-linux-x86_64.zip
 # (a folder to unpack anywhere: no FUSE needed) and zarecomp_<version>_amd64.deb (Debian / Ubuntu / Mint: installs into
 # /opt/zarecomp, with a zarecomp command and a menu entry). No game code or game files: the start screen reads the player's
 # own .xci / .nsp with their prod.keys (zaimport/) or an extracted exefs + romfs, and recompiles the game on their
@@ -20,7 +20,7 @@ P=$L/deps
 B=$L/za
 APPDIR=$L/za-AppDir
 VERSION=$(sed -n 's/^#define LARECOMP_VERSION "\(.*\)"/\1/p' runtime/ui/launcher.mm)
-OUT="build/dist/ZA Recomp-$VERSION-linux-$ARCH.AppImage"
+OUT="build/dist/ZA Recomp NVIDIAfied-$VERSION-linux-$ARCH.AppImage"
 ZAIMPORT=${ZAIMPORT:-1}
 ZIP=${ZIP:-1}
 DEB=${DEB:-1}
@@ -86,8 +86,8 @@ if [ "$ZAIMPORT" = 1 ]; then mkdir "$D/zaimport" && cp "$L/zaimport/zaimport" "$
 cp runtime/cpu.h runtime/simd.h runtime/simd_fp.h runtime/gamelib.h runtime/modlib.h tools/gamelib_entry.c tools/modlib_entry.c runtime/hle/hle_symbols.txt \
    "$D/gamelib-src/"
 cp docs/icon/icon_1024.png "$D/icon.png"
-cp third_party/fonts/Baloo2/Baloo2-SemiBold.ttf "$D/"  # (start screen font, OFL)
-cp third_party/fonts/Baloo2/OFL.txt "$D/Baloo2-OFL.txt"
+cp third_party/fonts/Inter/Inter-Regular.ttf third_party/fonts/Inter/Inter-SemiBold.ttf "$D/"
+cp third_party/fonts/Inter/LICENSE.txt "$D/Inter-OFL.txt"
 cp third_party/fonts/BIZUDPGothic/BIZUDPGothic-Regular.ttf "$D/"  # (game text font without the player's own, OFL)
 cp third_party/fonts/BIZUDPGothic/OFL.txt "$D/BIZUDPGothic-OFL.txt"
 cp third_party/fonts/DejaVu/DejaVuSans.ttf third_party/fonts/DejaVu/DejaVuSans-Bold.ttf "$D/"  # (last-resort fonts)
@@ -101,7 +101,7 @@ cp recomplauncher.json "$APPDIR/"
 cat > "$APPDIR/zarecomp.desktop" <<EOF
 [Desktop Entry]
 Type=Application
-Name=ZA Recomp
+Name=ZA Recomp: NVIDIAfied
 Comment=Pokémon Legends: Z-A, recompiled for PC (bring your own game files)
 Exec=lasrecomp
 Icon=zarecomp
@@ -153,17 +153,17 @@ APPIMAGE_EXTRACT_AND_RUN=1 ARCH=$ARCH build/linux/src/appimagetool-x86_64.AppIma
 ls -la "$OUT"
 
 # The tarball and AppImage contain the same portable folder; neither needs APPIMAGE to run.
-tar -czf "build/dist/ZA Recomp-$VERSION-linux-$ARCH.tar.gz" -C "$APPDIR" .
+tar -czf "build/dist/ZA Recomp NVIDIAfied-$VERSION-linux-$ARCH.tar.gz" -C "$APPDIR" .
 
 # ---- zip: the same folder with zarecomp as its entry point
 if [ "$ZIP" = 1 ]; then
-    ZOUT="$PWD/build/dist/ZA Recomp-$VERSION-linux-$ARCH.zip"
-    ZD=$L/zip/"ZA Recomp-$VERSION-linux-$ARCH"
+    ZOUT="$PWD/build/dist/ZA Recomp NVIDIAfied-$VERSION-linux-$ARCH.zip"
+    ZD=$L/zip/"ZA Recomp NVIDIAfied-$VERSION-linux-$ARCH"
     rm -rf "$L/zip" "$ZOUT" && mkdir -p "$ZD"
     cp -R "$APPDIR/usr" "$APPDIR/zarecomp.desktop" "$APPDIR/zarecomp.png" "$ZD/"
     cp "$APPDIR/AppRun" "$ZD/zarecomp"  # (AppRun finds usr/bin next to itself)
     cp "$APPDIR/recomplauncher.json" "$ZD/"
-    (cd "$L/zip" && zip -qry9 "$ZOUT" "ZA Recomp-$VERSION-linux-$ARCH")  # (-y: links as links; modes are kept)
+    (cd "$L/zip" && zip -qry9 "$ZOUT" "ZA Recomp NVIDIAfied-$VERSION-linux-$ARCH")  # (-y: links as links; modes are kept)
     ls -la "$ZOUT"
 fi
 
